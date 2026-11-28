@@ -1814,7 +1814,6 @@ function App() {
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || "Couldn't send this Gist Coin gift.");
       notify(giftType.charAt(0).toUpperCase() + giftType.slice(1) + " sent. " + Number(data.wallet_balance).toLocaleString() + " coins left.");
-      sendPublicMessage("reaction", "🎁 " + giftType + " gift");
     } catch (error) { setPublicError(error.message || "Couldn't send this Gist Coin gift."); }
   }
 
