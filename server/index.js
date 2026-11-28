@@ -1431,7 +1431,8 @@ app.post("/api/wallet/gift", authenticate, liveLimiter, async (req, res) => {
     if (!viewer.rowCount) { await client.query("ROLLBACK"); return res.status(403).json({ error: "Join this Live before sending a gift." }); }
     await client.query("INSERT INTO gist_coin_wallets (user_id, balance) VALUES ($1, 1000) ON CONFLICT (user_id) DO NOTHING", [req.user.id]);
     await client.query("INSERT INTO gist_coin_wallets (user_id, balance) VALUES ($1, 1000) ON CONFLICT (user_id) DO NOTHING", [hostId]);
-    const sender = await client.query("SELECT balance FROM gist_coin_wallets WHERE user_id = $1 FOR UPDATE", [req.user.id]);
+    await client.query("SELECT user_id FROM gist_coin_wallets WHERE user_id IN ($1, $2) ORDER BY user_id FOR UPDATE", [req.user.id, hostId]);
+    const sender = await client.query("SELECT balance FROM gist_coin_wallets WHERE user_id = $1", [req.user.id]);
     if (Number(sender.rows[0].balance) < cost) { await client.query("ROLLBACK"); return res.status(409).json({ error: "You don't have enough Gist Coins for this gift." }); }
     const ref = "live-gift-" + roomId + "-" + req.user.id + "-" + randomBytes(12).toString("hex");
     const debited = await client.query("UPDATE gist_coin_wallets SET balance = balance - $1, updated_at = NOW() WHERE user_id = $2 RETURNING balance", [cost, req.user.id]);
