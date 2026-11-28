@@ -1486,6 +1486,44 @@ app.post("/api/ads/campaigns", authenticate, async (req, res) => {
   }
 });
 
+app.post("/api/ads/campaigns/:id/submit", authenticate, async (req, res) => {
+  try {
+    const result = await pool.query("UPDATE ad_campaigns SET status = 'pending_review' WHERE id = $1 AND advertiser_id = $2 AND status = 'draft' RETURNING id, name, goal, daily_budget, audience, status, created_at", [req.params.id, req.user.id]);
+    if (!result.rowCount) return res.status(404).json({ error: "Draft campaign not found or already submitted." });
+    return res.json({ campaign: result.rows[0], message: "Campaign submitted for administrator review. It will not run or charge you." });
+  } catch (error) {
+    console.error("Campaign submission failed:", error?.message || error);
+    return res.status(500).json({ error: "We couldn't submit this campaign for review." });
+  }
+});
+
+app.get("/api/admin/ads/campaigns", authenticate, async (req, res) => {
+  if (!isVerificationAdmin(req)) return res.status(403).json({ error: "Administrator access is required." });
+  try {
+    const result = await pool.query("SELECT c.id,c.name,c.goal,c.daily_budget,c.audience,c.status,c.review_note,c.created_at,u.full_name,u.username,u.email FROM ad_campaigns c JOIN users u ON u.id=c.advertiser_id WHERE c.status IN ('pending_review','approved','rejected') ORDER BY CASE WHEN c.status='pending_review' THEN 0 ELSE 1 END,c.created_at DESC LIMIT 100");
+    return res.json({ campaigns: result.rows });
+  } catch (error) {
+    console.error("Admin campaign review load failed:", error?.message || error);
+    return res.status(500).json({ error: "We couldn't load campaign reviews." });
+  }
+});
+
+app.patch("/api/admin/ads/campaigns/:id", authenticate, async (req, res) => {
+  if (!isVerificationAdmin(req)) return res.status(403).json({ error: "Administrator access is required." });
+  const status = String(req.body?.status || "");
+  const note = String(req.body?.reviewNote || "").trim().slice(0, 500);
+  if (!["approved","rejected"].includes(status)) return res.status(400).json({ error: "Choose approve or reject." });
+  if (status === "rejected" && note.length < 5) return res.status(400).json({ error: "Add a short reason for rejecting this campaign." });
+  try {
+    const result = await pool.query("UPDATE ad_campaigns SET status=$1, review_note=$2 WHERE id=$3 AND status='pending_review' RETURNING id,status,review_note", [status, note, req.params.id]);
+    if (!result.rowCount) return res.status(404).json({ error: "Pending campaign not found." });
+    return res.json({ campaign: result.rows[0], message: "Review decision saved. Ad delivery and billing remain disabled." });
+  } catch (error) {
+    console.error("Admin campaign review failed:", error?.message || error);
+    return res.status(500).json({ error: "We couldn't save this review decision." });
+  }
+});
+
 app.get("/api/notifications", authenticate, async (req, res) => {
   try {
     const result = await pool.query(
@@ -2423,6 +2461,7 @@ async function start() {
         )
       `);
       await pool.query("CREATE INDEX IF NOT EXISTS ad_campaigns_advertiser_created_idx ON ad_campaigns (advertiser_id, created_at DESC)");
+      await pool.query("ALTER TABLE ad_campaigns ADD COLUMN IF NOT EXISTS review_note VARCHAR(500) NOT NULL DEFAULT ''");
       await pool.query(`
         CREATE TABLE IF NOT EXISTS conversations (
           id BIGSERIAL PRIMARY KEY,
