@@ -1470,9 +1470,32 @@ function App() {
     </div>;
   }
   function AdsManagerPage() {
+    const isAdsAdmin = String(authUser?.email || "").toLowerCase() === "gistup.admin@gmail.com";
+    const [adminCampaigns, setAdminCampaigns] = useState([]);
+    const [adminCampaignError, setAdminCampaignError] = useState("");
+    useEffect(() => {
+      if (!isAdsAdmin) return;
+      fetch(API_BASE + "/api/admin/ads/campaigns", { credentials: "include" }).then(async response => {
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || "Could not load campaign reviews.");
+        setAdminCampaigns(Array.isArray(data.campaigns) ? data.campaigns : []);
+      }).catch(error => setAdminCampaignError(error.message || "Could not load campaign reviews."));
+    }, [isAdsAdmin]);
+    async function reviewAdCampaign(campaign, status) {
+      const reviewNote = status === "rejected" ? window.prompt("Reason for rejecting this campaign (at least 5 characters):") : "Approved for review; delivery remains disabled.";
+      if (status === "rejected" && (!reviewNote || reviewNote.trim().length < 5)) return;
+      try {
+        const response = await fetch(API_BASE + "/api/admin/ads/campaigns/" + encodeURIComponent(campaign.id), { method: "PATCH", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status, reviewNote }) });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || "Could not save the review.");
+        setAdminCampaigns(old => old.map(item => String(item.id) === String(campaign.id) ? { ...item, status: data.campaign.status, review_note: data.campaign.review_note } : item));
+        notify("Campaign review saved. Ads are still not running.");
+      } catch (error) { notify(error.message || "Could not save the review."); }
+    }
     return <div className="screen-stack">
       <section className="feature-panel"><div><span className="welcome-pill"><Megaphone size={13}/> PROMOTION WORKSPACE</span><h2>Help the right people find you.</h2><p>Build campaign drafts, set a goal, and plan a daily budget before ads are reviewed for delivery.</p><button className="primary-button" onClick={()=>setCampaignModalOpen(true)}><Plus size={16}/> Create campaign</button></div><BarChart3 size={56}/></section>
       <div className="stats-grid"><div className="stat-card"><span>Campaign drafts</span><b>{campaigns.length}</b><small><FileText size={14}/> Saved to your account</small></div><div className="stat-card"><span>Reach</span><b>—</b><small>Available after ad delivery launches</small></div><div className="stat-card"><span>Spend</span><b>₦0</b><small>No billing or ads are active</small></div></div>
+      {isAdsAdmin&&<section className="content-panel"><h2 className="panel-heading">Administrator · Campaign review</h2>{adminCampaignError&&<p className="auth-error">{adminCampaignError}</p>}{adminCampaigns.filter(item=>item.status==="pending_review").length?adminCampaigns.filter(item=>item.status==="pending_review").map(campaign=><div className="setting-row" key={"admin-"+campaign.id}><div><strong>{campaign.name}</strong><span>@{campaign.username} · {campaign.goal} · ₦{Number(campaign.daily_budget).toLocaleString("en-NG")}/day</span><small>{campaign.audience||"Audience not specified"} · {new Date(campaign.created_at).toLocaleString()}</small></div><div className="campaign-row-actions"><button className="outline-button compact" onClick={()=>reviewAdCampaign(campaign,"rejected")}>Reject</button><button className="primary-button compact" onClick={()=>reviewAdCampaign(campaign,"approved")}>Approve</button></div></div>):<p className="muted">No campaigns are waiting for review.</p>}<p className="wallet-footnote">Approval does not activate delivery or billing.</p></section>}
       <section className="content-panel"><h2 className="panel-heading">Campaign workspace</h2>{campaigns.length?campaigns.map(campaign=><div className="setting-row" key={campaign.id}><div><strong>{campaign.name}</strong><span>{campaign.goal} · ₦{Number(campaign.daily_budget).toLocaleString("en-NG")} per day</span><small>{campaign.audience||"Audience not specified"} · {campaign.status.replace("_"," ")}</small></div><div className="campaign-row-actions"><span className="welcome-pill">{campaign.status==="draft"?"DRAFT":campaign.status.toUpperCase()}</span>{campaign.status==="draft"&&<button className="outline-button compact" disabled={campaignBusy} onClick={()=>submitCampaignForReview(campaign)}>Submit for review</button>}</div></div>):<div className="empty-state-box"><Megaphone size={26}/><strong>No campaigns yet</strong><p>Create a campaign draft to start planning. Drafts are saved, but they do not run ads or collect payments.</p></div>}</section>
       {campaignModalOpen&&<div className="modal-backdrop" onClick={()=>setCampaignModalOpen(false)}><section className="composer-modal" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}><div className="modal-heading"><h2>Create campaign</h2><button className="icon-button" onClick={()=>setCampaignModalOpen(false)}><X size={20}/></button></div><p className="muted">Your campaign will be saved as a draft. It will not run or charge you.</p><label className="auth-label">Campaign name<input value={campaignName} onChange={e=>setCampaignName(e.target.value)} maxLength={100} placeholder="e.g. Launch week awareness"/></label><label className="auth-label">Campaign goal<select value={campaignGoal} onChange={e=>setCampaignGoal(e.target.value)}><option>Reach</option><option>Engagement</option><option>Website visits</option><option>Followers</option></select></label><label className="auth-label">Daily budget (₦)<input type="number" min="100" max="100000000" step="100" value={campaignBudget} onChange={e=>setCampaignBudget(e.target.value)}/></label><label className="auth-label">Target audience<input value={campaignAudience} onChange={e=>setCampaignAudience(e.target.value)} maxLength={240} placeholder="e.g. Students and young creators in Lagos"/></label><button className="primary-button auth-main-btn" onClick={createCampaign} disabled={campaignBusy}>{campaignBusy?"Saving…":"Save campaign draft"} <ArrowRight size={16}/></button></section></div>}
     </div>;
