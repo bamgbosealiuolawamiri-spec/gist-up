@@ -1784,6 +1784,17 @@ function App() {
       if(type==="comment")setPublicMessageText("");
     }catch(e){setPublicError(e.message||"Couldn't send that interaction.");}
   }
+  async function sendCoinGift(giftType) {
+    if (!publicRoom || publicRole !== "viewer") return;
+    try {
+      const response = await fetch(API_BASE + "/api/wallet/gift", { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ roomId: publicRoom.id, giftType }) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "Couldn't send this Gist Coin gift.");
+      notify(giftType.charAt(0).toUpperCase() + giftType.slice(1) + " sent. " + Number(data.wallet_balance).toLocaleString() + " coins left.");
+      sendPublicMessage("reaction", "🎁 " + giftType + " gift");
+    } catch (error) { setPublicError(error.message || "Couldn't send this Gist Coin gift."); }
+  }
+
   async function sendPublicLike() {
     if(!publicRoom)return;
     try{
@@ -1957,7 +1968,7 @@ function App() {
               <section className="live-audience-panel"><div className="live-panel-heading"><h4>Audience</h4><span>{publicViewers.length} viewers</span></div><div className="live-viewer-list">{publicViewers.length?publicViewers.map(person=><div className="live-viewer-row" key={person.id}><span>{person.full_name||person.username}</span>{publicRole==="host"&&<button className="outline-button compact" onClick={()=>moderatePublicLive("remove",person.id)}>Remove</button>}</div>):<p className="muted">Viewer names will appear here.</p>}</div></section>
               <section className="live-chat-panel"><div className="live-panel-heading"><h4>Live chat</h4><span>{publicCommentsEnabled?"Comments on":"Paused"}</span></div><div className="live-chat-messages">{publicMessages.map(msg=><p key={msg.id}><strong>{msg.full_name||msg.username||"Viewer"}:</strong> {msg.body}</p>)}</div>
                 {publicCommentsEnabled?<div className="live-chat-compose"><input value={publicMessageText} maxLength={300} onChange={e=>setPublicMessageText(e.target.value)} onKeyDown={e=>{if(e.key==="Enter")sendPublicMessage("comment");}} placeholder="Write a comment…"/><button className="primary-button compact" onClick={()=>sendPublicMessage("comment")} disabled={!publicMessageText.trim()}>Send</button></div>:<p>Comments are paused by the host.</p>}
-                <div className="live-reactions"><button className="outline-button compact" onClick={()=>sendPublicMessage("reaction","💜")}>💜</button><button className="outline-button compact" onClick={()=>sendPublicMessage("reaction","👏")}>👏</button><button className="outline-button compact" onClick={()=>sendPublicMessage("reaction","🔥")}>🔥</button></div>
+                <div className="live-reactions"><button className="outline-button compact" onClick={()=>sendPublicMessage("reaction","💜")}>💜</button><button className="outline-button compact" onClick={()=>sendPublicMessage("reaction","👏")}>👏</button><button className="outline-button compact" onClick={()=>sendPublicMessage("reaction","🔥")}>🔥</button></div>{publicRole==="viewer"&&<div className="live-reactions live-coin-gifts"><span className="muted">Send a Gist Coin gift:</span><button className="outline-button compact" onClick={()=>sendCoinGift("heart")}>💜 Heart · 10</button><button className="outline-button compact" onClick={()=>sendCoinGift("rose")}>🌹 Rose · 25</button><button className="outline-button compact" onClick={()=>sendCoinGift("star")}>⭐ Star · 50</button><button className="outline-button compact" onClick={()=>sendCoinGift("fire")}>🔥 Fire · 100</button></div>}
               </section>
             </div>
             {publicRole==="host"?<div className="live-controls live-host-controls"><button className="outline-button" onClick={()=>moderatePublicLive("comments",null,!publicCommentsEnabled)}>{publicCommentsEnabled?"Pause comments":"Enable comments"}</button><button className="outline-button" onClick={()=>leavePublicLive(true)}>End Live</button></div>:<button className="outline-button" onClick={()=>leavePublicLive(false)}>Leave Live</button>}
