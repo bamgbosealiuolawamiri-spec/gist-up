@@ -1400,7 +1400,7 @@ app.get("/api/wallet", authenticate, async (req, res) => {
     await client.query("BEGIN");
     await client.query("INSERT INTO gist_coin_wallets (user_id, balance) VALUES ($1, 1000) ON CONFLICT (user_id) DO NOTHING", [req.user.id]);
     await client.query(
-      "INSERT INTO gist_coin_transactions (user_id, transaction_type, amount, balance_after, reference_key, description) SELECT $1, 'demo_grant', 1000, 1000, 'demo-start-' || $1::text, 'One-time launch testing bonus' WHERE NOT EXISTS (SELECT 1 FROM gist_coin_transactions WHERE reference_key = 'demo-start-' || $1::text)",
+      "INSERT INTO gist_coin_transactions (user_id, transaction_type, amount, balance_after, reference_key, description) SELECT $1::bigint, 'demo_grant', 1000, 1000, 'demo-start-' || $1::bigint::text, 'One-time launch testing bonus' WHERE NOT EXISTS (SELECT 1 FROM gist_coin_transactions WHERE reference_key = 'demo-start-' || $1::bigint::text)",
       [req.user.id]
     );
     const wallet = await client.query("SELECT balance, creator_credits FROM gist_coin_wallets WHERE user_id = $1", [req.user.id]);
