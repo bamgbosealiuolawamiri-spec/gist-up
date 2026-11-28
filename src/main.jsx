@@ -1044,6 +1044,18 @@ function App() {
       setCampaignBusy(false);
     }
   }
+  async function submitCampaignForReview(campaign) {
+    if (!campaign || campaign.status !== "draft") return;
+    setCampaignBusy(true);
+    try {
+      const response = await fetch(API_BASE + "/api/ads/campaigns/" + encodeURIComponent(campaign.id) + "/submit", { method: "POST", credentials: "include" });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "Couldn't submit this campaign.");
+      setCampaigns(old => old.map(item => String(item.id) === String(campaign.id) ? result.campaign : item));
+      notify("Campaign submitted for review. It won't run or charge you.");
+    } catch (error) { notify(error?.message || "Couldn't submit this campaign."); }
+    finally { setCampaignBusy(false); }
+  }
   async function submitReport() {
     if (!reportPost || reportBusy) return;
     setReportBusy(true);
@@ -1458,10 +1470,33 @@ function App() {
     </div>;
   }
   function AdsManagerPage() {
+    const isAdsAdmin = String(authUser?.email || "").toLowerCase() === "gistup.admin@gmail.com";
+    const [adminCampaigns, setAdminCampaigns] = useState([]);
+    const [adminCampaignError, setAdminCampaignError] = useState("");
+    useEffect(() => {
+      if (!isAdsAdmin) return;
+      fetch(API_BASE + "/api/admin/ads/campaigns", { credentials: "include" }).then(async response => {
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || "Could not load campaign reviews.");
+        setAdminCampaigns(Array.isArray(data.campaigns) ? data.campaigns : []);
+      }).catch(error => setAdminCampaignError(error.message || "Could not load campaign reviews."));
+    }, [isAdsAdmin]);
+    async function reviewAdCampaign(campaign, status) {
+      const reviewNote = status === "rejected" ? window.prompt("Reason for rejecting this campaign (at least 5 characters):") : "Approved for review; delivery remains disabled.";
+      if (status === "rejected" && (!reviewNote || reviewNote.trim().length < 5)) return;
+      try {
+        const response = await fetch(API_BASE + "/api/admin/ads/campaigns/" + encodeURIComponent(campaign.id), { method: "PATCH", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ status, reviewNote }) });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || "Could not save the review.");
+        setAdminCampaigns(old => old.map(item => String(item.id) === String(campaign.id) ? { ...item, status: data.campaign.status, review_note: data.campaign.review_note } : item));
+        notify("Campaign review saved. Ads are still not running.");
+      } catch (error) { notify(error.message || "Could not save the review."); }
+    }
     return <div className="screen-stack">
       <section className="feature-panel"><div><span className="welcome-pill"><Megaphone size={13}/> PROMOTION WORKSPACE</span><h2>Help the right people find you.</h2><p>Build campaign drafts, set a goal, and plan a daily budget before ads are reviewed for delivery.</p><button className="primary-button" onClick={()=>setCampaignModalOpen(true)}><Plus size={16}/> Create campaign</button></div><BarChart3 size={56}/></section>
       <div className="stats-grid"><div className="stat-card"><span>Campaign drafts</span><b>{campaigns.length}</b><small><FileText size={14}/> Saved to your account</small></div><div className="stat-card"><span>Reach</span><b>—</b><small>Available after ad delivery launches</small></div><div className="stat-card"><span>Spend</span><b>₦0</b><small>No billing or ads are active</small></div></div>
-      <section className="content-panel"><h2 className="panel-heading">Campaign workspace</h2>{campaigns.length?campaigns.map(campaign=><div className="setting-row" key={campaign.id}><div><strong>{campaign.name}</strong><span>{campaign.goal} · ₦{Number(campaign.daily_budget).toLocaleString("en-NG")} per day</span><small>{campaign.audience||"Audience not specified"} · {campaign.status.replace("_"," ")}</small></div><span className="welcome-pill">{campaign.status==="draft"?"DRAFT":campaign.status.toUpperCase()}</span></div>):<div className="empty-state-box"><Megaphone size={26}/><strong>No campaigns yet</strong><p>Create a campaign draft to start planning. Drafts are saved, but they do not run ads or collect payments.</p></div>}</section>
+      {isAdsAdmin&&<section className="content-panel"><h2 className="panel-heading">Administrator · Campaign review</h2>{adminCampaignError&&<p className="auth-error">{adminCampaignError}</p>}{adminCampaigns.filter(item=>item.status==="pending_review").length?adminCampaigns.filter(item=>item.status==="pending_review").map(campaign=><div className="setting-row" key={"admin-"+campaign.id}><div><strong>{campaign.name}</strong><span>@{campaign.username} · {campaign.goal} · ₦{Number(campaign.daily_budget).toLocaleString("en-NG")}/day</span><small>{campaign.audience||"Audience not specified"} · {new Date(campaign.created_at).toLocaleString()}</small></div><div className="campaign-row-actions"><button className="outline-button compact" onClick={()=>reviewAdCampaign(campaign,"rejected")}>Reject</button><button className="primary-button compact" onClick={()=>reviewAdCampaign(campaign,"approved")}>Approve</button></div></div>):<p className="muted">No campaigns are waiting for review.</p>}<p className="wallet-footnote">Approval does not activate delivery or billing.</p></section>}
+      <section className="content-panel"><h2 className="panel-heading">Campaign workspace</h2>{campaigns.length?campaigns.map(campaign=><div className="setting-row" key={campaign.id}><div><strong>{campaign.name}</strong><span>{campaign.goal} · ₦{Number(campaign.daily_budget).toLocaleString("en-NG")} per day</span><small>{campaign.audience||"Audience not specified"} · {campaign.status.replace("_"," ")}</small></div><div className="campaign-row-actions"><span className="welcome-pill">{campaign.status==="draft"?"DRAFT":campaign.status.toUpperCase()}</span>{campaign.status==="draft"&&<button className="outline-button compact" disabled={campaignBusy} onClick={()=>submitCampaignForReview(campaign)}>Submit for review</button>}</div></div>):<div className="empty-state-box"><Megaphone size={26}/><strong>No campaigns yet</strong><p>Create a campaign draft to start planning. Drafts are saved, but they do not run ads or collect payments.</p></div>}</section>
       {campaignModalOpen&&<div className="modal-backdrop" onClick={()=>setCampaignModalOpen(false)}><section className="composer-modal" role="dialog" aria-modal="true" onClick={e=>e.stopPropagation()}><div className="modal-heading"><h2>Create campaign</h2><button className="icon-button" onClick={()=>setCampaignModalOpen(false)}><X size={20}/></button></div><p className="muted">Your campaign will be saved as a draft. It will not run or charge you.</p><label className="auth-label">Campaign name<input value={campaignName} onChange={e=>setCampaignName(e.target.value)} maxLength={100} placeholder="e.g. Launch week awareness"/></label><label className="auth-label">Campaign goal<select value={campaignGoal} onChange={e=>setCampaignGoal(e.target.value)}><option>Reach</option><option>Engagement</option><option>Website visits</option><option>Followers</option></select></label><label className="auth-label">Daily budget (₦)<input type="number" min="100" max="100000000" step="100" value={campaignBudget} onChange={e=>setCampaignBudget(e.target.value)}/></label><label className="auth-label">Target audience<input value={campaignAudience} onChange={e=>setCampaignAudience(e.target.value)} maxLength={240} placeholder="e.g. Students and young creators in Lagos"/></label><button className="primary-button auth-main-btn" onClick={createCampaign} disabled={campaignBusy}>{campaignBusy?"Saving…":"Save campaign draft"} <ArrowRight size={16}/></button></section></div>}
     </div>;
   }
@@ -1772,6 +1807,16 @@ function App() {
       if(type==="comment")setPublicMessageText("");
     }catch(e){setPublicError(e.message||"Couldn't send that interaction.");}
   }
+  async function sendCoinGift(giftType) {
+    if (!publicRoom || publicRole !== "viewer") return;
+    try {
+      const response = await fetch(API_BASE + "/api/wallet/gift", { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ roomId: publicRoom.id, giftType }) });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || "Couldn't send this Gist Coin gift.");
+      notify(giftType.charAt(0).toUpperCase() + giftType.slice(1) + " sent. " + Number(data.wallet_balance).toLocaleString() + " coins left.");
+    } catch (error) { setPublicError(error.message || "Couldn't send this Gist Coin gift."); }
+  }
+
   async function sendPublicLike() {
     if(!publicRoom)return;
     try{
@@ -1945,7 +1990,7 @@ function App() {
               <section className="live-audience-panel"><div className="live-panel-heading"><h4>Audience</h4><span>{publicViewers.length} viewers</span></div><div className="live-viewer-list">{publicViewers.length?publicViewers.map(person=><div className="live-viewer-row" key={person.id}><span>{person.full_name||person.username}</span>{publicRole==="host"&&<button className="outline-button compact" onClick={()=>moderatePublicLive("remove",person.id)}>Remove</button>}</div>):<p className="muted">Viewer names will appear here.</p>}</div></section>
               <section className="live-chat-panel"><div className="live-panel-heading"><h4>Live chat</h4><span>{publicCommentsEnabled?"Comments on":"Paused"}</span></div><div className="live-chat-messages">{publicMessages.map(msg=><p key={msg.id}><strong>{msg.full_name||msg.username||"Viewer"}:</strong> {msg.body}</p>)}</div>
                 {publicCommentsEnabled?<div className="live-chat-compose"><input value={publicMessageText} maxLength={300} onChange={e=>setPublicMessageText(e.target.value)} onKeyDown={e=>{if(e.key==="Enter")sendPublicMessage("comment");}} placeholder="Write a comment…"/><button className="primary-button compact" onClick={()=>sendPublicMessage("comment")} disabled={!publicMessageText.trim()}>Send</button></div>:<p>Comments are paused by the host.</p>}
-                <div className="live-reactions"><button className="outline-button compact" onClick={()=>sendPublicMessage("reaction","💜")}>💜</button><button className="outline-button compact" onClick={()=>sendPublicMessage("reaction","👏")}>👏</button><button className="outline-button compact" onClick={()=>sendPublicMessage("reaction","🔥")}>🔥</button></div>
+                <div className="live-reactions"><button className="outline-button compact" onClick={()=>sendPublicMessage("reaction","💜")}>💜</button><button className="outline-button compact" onClick={()=>sendPublicMessage("reaction","👏")}>👏</button><button className="outline-button compact" onClick={()=>sendPublicMessage("reaction","🔥")}>🔥</button></div>{publicRole==="viewer"&&<div className="live-reactions live-coin-gifts"><span className="muted">Send a Gist Coin gift:</span><button className="outline-button compact" onClick={()=>sendCoinGift("heart")}>💜 Heart · 10</button><button className="outline-button compact" onClick={()=>sendCoinGift("rose")}>🌹 Rose · 25</button><button className="outline-button compact" onClick={()=>sendCoinGift("star")}>⭐ Star · 50</button><button className="outline-button compact" onClick={()=>sendCoinGift("fire")}>🔥 Fire · 100</button></div>}
               </section>
             </div>
             {publicRole==="host"?<div className="live-controls live-host-controls"><button className="outline-button" onClick={()=>moderatePublicLive("comments",null,!publicCommentsEnabled)}>{publicCommentsEnabled?"Pause comments":"Enable comments"}</button><button className="outline-button" onClick={()=>leavePublicLive(true)}>End Live</button></div>:<button className="outline-button" onClick={()=>leavePublicLive(false)}>Leave Live</button>}
@@ -1963,6 +2008,21 @@ function App() {
   }
   function WalletPage() {
     const [walletTab, setWalletTab] = useState("Overview");
+    const [coinWallet, setCoinWallet] = useState(null);
+    const [coinTransactions, setCoinTransactions] = useState([]);
+    const [walletLoading, setWalletLoading] = useState(true);
+    const [walletError, setWalletError] = useState("");
+    useEffect(() => {
+      let active = true;
+      setWalletLoading(true);
+      fetch(API_BASE + "/api/wallet", { credentials: "include" }).then(async response => {
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) throw new Error(data.error || "Could not load Gist Coins.");
+        if (active) { setCoinWallet(data.wallet || null); setCoinTransactions(Array.isArray(data.transactions) ? data.transactions : []); }
+      }).catch(error => { if (active) setWalletError(error.message || "Could not load Gist Coins."); })
+        .finally(() => { if (active) setWalletLoading(false); });
+      return () => { active = false; };
+    }, [authUser?.id]);
     const [freeGiftHistory, setFreeGiftHistory] = useState(() => {
       try { return JSON.parse(localStorage.getItem("gistup:free-gift-history:" + authUser?.id) || "[]"); }
       catch { return []; }
@@ -1974,12 +2034,12 @@ function App() {
     }, [authUser?.id]);
     const tabs = ["Overview", "Get Coins", "Gift history", "Creator earnings"];
     return <section className="wallet-page">
-      <div className="wallet-preview-banner"><span className="wallet-preview-icon"><Wallet size={22}/></span><div><strong>Gist-Up Wallet preview</strong><p>This is a design preview. Purchases, transfers and withdrawals are not enabled.</p></div><span className="wallet-preview-pill">PREVIEW ONLY</span></div>
-      <div className="wallet-balance-card"><div><span className="wallet-eyebrow">YOUR COIN BALANCE</span><div className="wallet-balance-number"><Coins size={30}/> 0 <small>Gist Coins</small></div><p>Your balance will appear here when the feature is officially available.</p></div><div className="wallet-balance-art">💜</div></div>
+      <div className="wallet-preview-banner"><span className="wallet-preview-icon"><Wallet size={22}/></span><div><strong>Gist-Up Wallet · Test mode</strong><p>Demo Gist Coins only. No real-money purchases, transfers or withdrawals.</p></div><span className="wallet-preview-pill">TEST MODE</span></div>{walletError&&<div className="wallet-info-note"><ShieldCheck size={18}/><p>{walletError}</p></div>}
+      <div className="wallet-balance-card"><div><span className="wallet-eyebrow">YOUR COIN BALANCE</span><div className="wallet-balance-number"><Coins size={30}/> {walletLoading?"…":Number(coinWallet?.balance||0).toLocaleString()} <small>Gist Coins</small></div><p>One-time 1,000-coin testing bonus. Coins have no cash value.</p></div><div className="wallet-balance-art">💜</div></div>
       <div className="wallet-tabs" role="tablist" aria-label="Wallet sections">{tabs.map(tab=><button type="button" role="tab" aria-selected={walletTab===tab} className={walletTab===tab?"active":""} onClick={()=>setWalletTab(tab)} key={tab}>{tab}</button>)}</div>
-      {walletTab==="Overview"&&<><div className="wallet-section-heading"><div><span className="eyebrow">YOUR ACTIVITY</span><h3>Wallet overview</h3></div><History size={20}/></div><div className="wallet-overview-grid"><article><span>Coins received</span><strong>0</strong><small>No coin activity yet</small></article><article><span>Gifts sent</span><strong>0</strong><small>Free demo gifts are separate</small></article><article><span>Creator earnings</span><strong>Not available</strong><small>Monetisation is not active</small></article></div><div className="wallet-info-note"><ShieldCheck size={19}/><p><strong>Your account stays protected.</strong> Any future wallet feature will include eligibility checks, clear transaction records and safety controls.</p></div></>}
-      {walletTab==="Get Coins"&&<><div className="wallet-section-heading"><div><span className="eyebrow">COIN PACKAGES</span><h3>Explore Gist Coins</h3></div><Coins size={20}/></div><div className="wallet-packages">{[{amount:"100",label:"Starter pack"},{amount:"500",label:"Creator pack"},{amount:"1,200",label:"Community pack"}].map((pack,index)=><article className={"wallet-package "+(index===1?"featured":"")} key={pack.amount}>{index===1&&<span className="wallet-popular">POPULAR PREVIEW</span>}<span className="wallet-package-coins"><Coins size={19}/>{pack.amount}</span><strong>{pack.label}</strong><small>Illustrative package · Price not set</small><button type="button" disabled>Purchases not available</button></article>)}</div><p className="wallet-footnote">These are sample package sizes for layout testing only. No payment method is connected and no purchase can be made.</p></>}
-      {walletTab==="Gift history"&&<><div className="wallet-section-heading"><div><span className="eyebrow">YOUR ACTIVITY</span><h3>Free Live Battle gift history</h3></div><Gift size={20}/></div><div className="wallet-info-note"><Gift size={18}/><p><strong>Free demo gifts only.</strong> These cheers have no coin cost or cash value and are not creator earnings.</p></div>{freeGiftHistory.length ? <div className="wallet-gift-history">{freeGiftHistory.map((gift,index)=><article className="wallet-gift-row" key={String(gift.created_at)+"-"+index}><span className="wallet-gift-emoji">{({heart:"💜",rose:"🌹",star:"⭐",fire:"🔥"})[gift.gift_type] || "🎁"}</span><div><strong>{({heart:"Heart",rose:"Rose",star:"Star",fire:"Fire"})[gift.gift_type] || "Live gift"}</strong><small>Sent by @{gift.username || "player"}</small></div><time>{gift.created_at ? new Date(gift.created_at).toLocaleString() : "Recent"}</time><span className="wallet-free-label">FREE</span></article>)}</div> : <div className="wallet-empty-state"><Gift size={28}/><strong>No free Live Battle gifts recorded yet</strong><p>When you send or receive free demo gifts in a Live Battle, recent gift activity will appear here on this device.</p></div>}</>}
+      {walletTab==="Overview"&&<><div className="wallet-section-heading"><div><span className="eyebrow">YOUR ACTIVITY</span><h3>Wallet overview</h3></div><History size={20}/></div><div className="wallet-overview-grid"><article><span>Coins received</span><strong>{coinTransactions.filter(item=>item.transaction_type==="gift_received"||item.transaction_type==="demo_grant").reduce((sum,item)=>sum+Number(item.amount||0),0).toLocaleString()}</strong><small>Test credits only</small></article><article><span>Gifts sent</span><strong>{coinTransactions.filter(item=>item.transaction_type==="gift_sent").length}</strong><small>Gist Coin Live gifts</small></article><article><span>Creator credits</span><strong>{Number(coinWallet?.creator_credits||0).toLocaleString()}</strong><small>Not withdrawable</small></article></div><div className="wallet-info-note"><ShieldCheck size={19}/><p><strong>Your account stays protected.</strong> Any future wallet feature will include eligibility checks, clear transaction records and safety controls.</p></div></>}
+      {walletTab==="Get Coins"&&<><div className="wallet-section-heading"><div><span className="eyebrow">COIN PACKAGES</span><h3>Explore Gist Coins</h3></div><Coins size={20}/></div><div className="wallet-packages">{[{amount:"100",label:"Starter pack"},{amount:"500",label:"Creator pack"},{amount:"1,200",label:"Community pack"}].map((pack,index)=><article className={"wallet-package "+(index===1?"featured":"")} key={pack.amount}>{index===1&&<span className="wallet-popular">POPULAR PREVIEW</span>}<span className="wallet-package-coins"><Coins size={19}/>{pack.amount}</span><strong>{pack.label}</strong><small>Illustrative package · Price not set</small><button type="button" disabled>Purchases not available</button></article>)}</div><p className="wallet-footnote">Coin packages are display-only. The 1,000 test bonus cannot be purchased, transferred or withdrawn.</p></>}
+      {walletTab==="Gift history"&&<><div className="wallet-section-heading"><div><span className="eyebrow">YOUR ACTIVITY</span><h3>Gist Coin transaction history</h3></div><Gift size={20}/></div><div className="wallet-info-note"><Gift size={18}/><p><strong>Test ledger.</strong> Every coin credit and Live gift is recorded against your account. Creator credits are not cash and cannot be withdrawn.</p></div>{coinTransactions.length ? <div className="wallet-gift-history">{coinTransactions.map(item=><article className="wallet-gift-row" key={item.id}><span className="wallet-gift-emoji">{item.transaction_type==="gift_sent"?"🎁":item.transaction_type==="gift_received"?"💜":"🪙"}</span><div><strong>{item.description}</strong><small>{item.transaction_type.replace("_"," ")}</small></div><time>{new Date(item.created_at).toLocaleString()}</time><span className="wallet-free-label">{item.transaction_type==="gift_sent"?"−":"+"}{Number(item.amount).toLocaleString()} coins</span></article>)}</div> : <div className="wallet-empty-state"><Gift size={28}/><strong>No coin activity yet</strong><p>Your demo grant and future Live gift activity will appear here.</p></div>}</>}
       {walletTab==="Creator earnings"&&<><div className="wallet-section-heading"><div><span className="eyebrow">CREATOR TOOLS</span><h3>Creator earnings</h3></div><BarChart3 size={20}/></div><div className="wallet-empty-state"><ShieldCheck size={28}/><strong>Earnings are not enabled</strong><p>There are no cash balances, withdrawals or payouts in this preview. Eligibility and adult-managed payment setup would be required before any future launch.</p></div></>}
     </section>;
   }

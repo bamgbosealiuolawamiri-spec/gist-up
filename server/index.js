@@ -1394,6 +1394,61 @@ app.post("/api/ai/image", authenticate, imageLimiter, async (req, res) => {
   }
 });
 
+app.get("/api/wallet", authenticate, async (req, res) => {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    await client.query("INSERT INTO gist_coin_wallets (user_id, balance) VALUES ($1, 1000) ON CONFLICT (user_id) DO NOTHING", [req.user.id]);
+    await client.query(
+      "INSERT INTO gist_coin_transactions (user_id, transaction_type, amount, balance_after, reference_key, description) SELECT $1, 'demo_grant', 1000, 1000, 'demo-start-' || $1::text, 'One-time launch testing bonus' WHERE NOT EXISTS (SELECT 1 FROM gist_coin_transactions WHERE reference_key = 'demo-start-' || $1::text)",
+      [req.user.id]
+    );
+    const wallet = await client.query("SELECT balance, creator_credits FROM gist_coin_wallets WHERE user_id = $1", [req.user.id]);
+    const history = await client.query("SELECT id, transaction_type, amount, balance_after, description, created_at FROM gist_coin_transactions WHERE user_id = $1 ORDER BY id DESC LIMIT 50", [req.user.id]);
+    await client.query("COMMIT");
+    return res.json({ wallet: wallet.rows[0], transactions: history.rows, currency: "GIST_COIN", demo_only: true });
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    console.error("Wallet read failed:", error?.message || "unknown error");
+    return res.status(500).json({ error: "We couldn't load your Gist Coins wallet." });
+  } finally { client.release(); }
+});
+
+app.post("/api/wallet/gift", authenticate, liveLimiter, async (req, res) => {
+  const roomId = Number(req.body?.roomId);
+  const giftType = String(req.body?.giftType || "");
+  const giftCosts = { heart: 10, rose: 25, star: 50, fire: 100 };
+  const cost = giftCosts[giftType];
+  if (!Number.isSafeInteger(roomId) || roomId <= 0 || !cost) return res.status(400).json({ error: "Choose a valid Live room and gift." });
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const room = await client.query("SELECT id, host_user_id FROM public_live_rooms WHERE id = $1 AND status = 'active' AND last_seen_at > NOW() - INTERVAL '45 seconds' FOR UPDATE", [roomId]);
+    if (!room.rowCount) { await client.query("ROLLBACK"); return res.status(404).json({ error: "This Live room is no longer active." }); }
+    const hostId = room.rows[0].host_user_id;
+    if (String(hostId) === String(req.user.id)) { await client.query("ROLLBACK"); return res.status(400).json({ error: "You can't send a gift to yourself." }); }
+    const viewer = await client.query("SELECT 1 FROM public_live_viewers WHERE room_id = $1 AND user_id = $2 AND removed_at IS NULL AND last_seen_at > NOW() - INTERVAL '45 seconds'", [roomId, req.user.id]);
+    if (!viewer.rowCount) { await client.query("ROLLBACK"); return res.status(403).json({ error: "Join this Live before sending a gift." }); }
+    await client.query("INSERT INTO gist_coin_wallets (user_id, balance) VALUES ($1, 1000) ON CONFLICT (user_id) DO NOTHING", [req.user.id]);
+    await client.query("INSERT INTO gist_coin_wallets (user_id, balance) VALUES ($1, 1000) ON CONFLICT (user_id) DO NOTHING", [hostId]);
+    await client.query("SELECT user_id FROM gist_coin_wallets WHERE user_id IN ($1, $2) ORDER BY user_id FOR UPDATE", [req.user.id, hostId]);
+    const sender = await client.query("SELECT balance FROM gist_coin_wallets WHERE user_id = $1", [req.user.id]);
+    if (Number(sender.rows[0].balance) < cost) { await client.query("ROLLBACK"); return res.status(409).json({ error: "You don't have enough Gist Coins for this gift." }); }
+    const ref = "live-gift-" + roomId + "-" + req.user.id + "-" + randomBytes(12).toString("hex");
+    const debited = await client.query("UPDATE gist_coin_wallets SET balance = balance - $1, updated_at = NOW() WHERE user_id = $2 RETURNING balance", [cost, req.user.id]);
+    const credited = await client.query("UPDATE gist_coin_wallets SET creator_credits = creator_credits + $1, updated_at = NOW() WHERE user_id = $2 RETURNING creator_credits", [cost, hostId]);
+    await client.query("INSERT INTO gist_coin_transactions (user_id, counterparty_user_id, transaction_type, amount, balance_after, reference_key, description) VALUES ($1,$2,'gift_sent',$3,$4,$5,$6)", [req.user.id, hostId, cost, debited.rows[0].balance, ref + "-sent", giftType + " gift sent during Live"]);
+    await client.query("INSERT INTO gist_coin_transactions (user_id, counterparty_user_id, transaction_type, amount, balance_after, reference_key, description) VALUES ($1,$2,'gift_received',$3,$4,$5,$6)", [hostId, req.user.id, cost, credited.rows[0].creator_credits, ref + "-received", giftType + " creator gift credit"]);
+    await client.query("INSERT INTO public_live_messages (room_id, user_id, message_type, body) VALUES ($1,$2,'reaction',$3)", [roomId, req.user.id, giftType + " gift"]);
+    await client.query("COMMIT");
+    return res.json({ ok: true, gift: giftType, cost, wallet_balance: debited.rows[0].balance, creator_credits: credited.rows[0].creator_credits, demo_only: true });
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    console.error("Gist Coin gift failed:", error?.message || "unknown error");
+    return res.status(500).json({ error: "We couldn't send this Gist Coin gift." });
+  } finally { client.release(); }
+});
+
 app.get("/api/ads/campaigns", authenticate, async (req, res) => {
   try {
     const result = await pool.query(
@@ -1428,6 +1483,44 @@ app.post("/api/ads/campaigns", authenticate, async (req, res) => {
   } catch (error) {
     console.error("Campaign creation failed:", error?.message || "unknown error");
     return res.status(500).json({ error: "We couldn't save this campaign right now." });
+  }
+});
+
+app.post("/api/ads/campaigns/:id/submit", authenticate, async (req, res) => {
+  try {
+    const result = await pool.query("UPDATE ad_campaigns SET status = 'pending_review' WHERE id = $1 AND advertiser_id = $2 AND status = 'draft' RETURNING id, name, goal, daily_budget, audience, status, created_at", [req.params.id, req.user.id]);
+    if (!result.rowCount) return res.status(404).json({ error: "Draft campaign not found or already submitted." });
+    return res.json({ campaign: result.rows[0], message: "Campaign submitted for administrator review. It will not run or charge you." });
+  } catch (error) {
+    console.error("Campaign submission failed:", error?.message || error);
+    return res.status(500).json({ error: "We couldn't submit this campaign for review." });
+  }
+});
+
+app.get("/api/admin/ads/campaigns", authenticate, async (req, res) => {
+  if (!isVerificationAdmin(req)) return res.status(403).json({ error: "Administrator access is required." });
+  try {
+    const result = await pool.query("SELECT c.id,c.name,c.goal,c.daily_budget,c.audience,c.status,c.review_note,c.created_at,u.full_name,u.username,u.email FROM ad_campaigns c JOIN users u ON u.id=c.advertiser_id WHERE c.status IN ('pending_review','approved','rejected') ORDER BY CASE WHEN c.status='pending_review' THEN 0 ELSE 1 END,c.created_at DESC LIMIT 100");
+    return res.json({ campaigns: result.rows });
+  } catch (error) {
+    console.error("Admin campaign review load failed:", error?.message || error);
+    return res.status(500).json({ error: "We couldn't load campaign reviews." });
+  }
+});
+
+app.patch("/api/admin/ads/campaigns/:id", authenticate, async (req, res) => {
+  if (!isVerificationAdmin(req)) return res.status(403).json({ error: "Administrator access is required." });
+  const status = String(req.body?.status || "");
+  const note = String(req.body?.reviewNote || "").trim().slice(0, 500);
+  if (!["approved","rejected"].includes(status)) return res.status(400).json({ error: "Choose approve or reject." });
+  if (status === "rejected" && note.length < 5) return res.status(400).json({ error: "Add a short reason for rejecting this campaign." });
+  try {
+    const result = await pool.query("UPDATE ad_campaigns SET status=$1, review_note=$2 WHERE id=$3 AND status='pending_review' RETURNING id,status,review_note", [status, note, req.params.id]);
+    if (!result.rowCount) return res.status(404).json({ error: "Pending campaign not found." });
+    return res.json({ campaign: result.rows[0], message: "Review decision saved. Ad delivery and billing remain disabled." });
+  } catch (error) {
+    console.error("Admin campaign review failed:", error?.message || error);
+    return res.status(500).json({ error: "We couldn't save this review decision." });
   }
 });
 
@@ -2368,6 +2461,7 @@ async function start() {
         )
       `);
       await pool.query("CREATE INDEX IF NOT EXISTS ad_campaigns_advertiser_created_idx ON ad_campaigns (advertiser_id, created_at DESC)");
+      await pool.query("ALTER TABLE ad_campaigns ADD COLUMN IF NOT EXISTS review_note VARCHAR(500) NOT NULL DEFAULT ''");
       await pool.query(`
         CREATE TABLE IF NOT EXISTS conversations (
           id BIGSERIAL PRIMARY KEY,
@@ -2500,6 +2594,25 @@ async function start() {
       )`);
       await pool.query("CREATE INDEX IF NOT EXISTS public_live_signals_recipient_idx ON public_live_signals (room_id, recipient_user_id, id)");
 
+      await pool.query(`CREATE TABLE IF NOT EXISTS gist_coin_wallets (
+        user_id BIGINT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        balance BIGINT NOT NULL DEFAULT 0 CHECK (balance >= 0),
+        creator_credits BIGINT NOT NULL DEFAULT 0 CHECK (creator_credits >= 0),
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`);
+      await pool.query(`CREATE TABLE IF NOT EXISTS gist_coin_transactions (
+        id BIGSERIAL PRIMARY KEY,
+        user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        counterparty_user_id BIGINT REFERENCES users(id) ON DELETE SET NULL,
+        transaction_type VARCHAR(24) NOT NULL CHECK (transaction_type IN ('demo_grant','gift_sent','gift_received')),
+        amount BIGINT NOT NULL CHECK (amount > 0),
+        balance_after BIGINT NOT NULL CHECK (balance_after >= 0),
+        reference_key VARCHAR(120) UNIQUE,
+        description VARCHAR(180) NOT NULL,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      )`);
+      await pool.query("CREATE INDEX IF NOT EXISTS gist_coin_transactions_user_idx ON gist_coin_transactions (user_id, id DESC)");
       console.log("Gist Up database schema is ready.");
     } catch (error) {
       console.error("Could not initialize database:", error?.message || "unknown error");
