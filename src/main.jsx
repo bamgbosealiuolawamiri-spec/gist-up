@@ -583,7 +583,7 @@ function App() {
   async function resendEmailVerification() {
     setEmailVerificationError("");
     setEmailVerificationMessage("");
-    if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email.trim())) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
       setEmailVerificationError("Enter the email address you used to create your account.");
       return;
     }
