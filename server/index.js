@@ -751,7 +751,7 @@ app.post("/api/auth/signup", authLimiter, async (req, res) => {
       await sendAppEmail({
         to: email,
         subject: "Verify your Gist-Up email",
-        text: "Hello " + (result.rows[0].full_name || "there") + ",\\n\\nWelcome to Gist-Up. Confirm your email address using the secure link below within 30 minutes:\\n\\n" + verifyUrl + "\\n\\nThis link can only be used once. If you did not create this account, you can ignore this email."
+        text: "Hello " + (result.rows[0].full_name || "there") + ",\n\nWelcome to Gist-Up. Confirm your email address using the secure link below within 30 minutes:\n\n" + verifyUrl + "\n\nThis link can only be used once. If you did not create this account, you can ignore this email."
       });
     } catch (emailError) {
       console.error("Signup verification email could not be sent:", emailError?.message || "unknown error");
@@ -796,7 +796,7 @@ app.post("/api/auth/verify-email", authLimiter, async (req, res) => {
 app.post("/api/auth/resend-verification", authLimiter, async (req, res) => {
   if (!requireConfig(res)) return;
   const email = String(req.body?.email || "").trim().toLowerCase();
-  if (!/^[^\\s@]+@[^\\s@]+\\.[^\\s@]+$/.test(email) || email.length > 254) {
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
     return res.status(400).json({ error: "Enter a valid email address." });
   }
   const genericMessage = "If an unverified account exists for that email, a new verification link will be sent.";
@@ -810,12 +810,12 @@ app.post("/api/auth/resend-verification", authLimiter, async (req, res) => {
         "INSERT INTO email_verification_tokens (user_id, token_hash, expires_at) VALUES ($1,$2,NOW()+INTERVAL '30 minutes')",
         [found.rows[0].id, tokenHash]
       );
-      const webUrl = String(process.env.GISTUP_WEB_URL || "https://gist-up.onrender.com").replace(/\\/$/, "");
+      const webUrl = String(process.env.GISTUP_WEB_URL || "https://gist-up.onrender.com").replace(/\/$/, "");
       const verifyUrl = webUrl + "/?verify=" + encodeURIComponent(rawToken);
       await sendAppEmail({
         to: email,
         subject: "Your Gist-Up verification link",
-        text: "Hello " + (found.rows[0].full_name || "there") + ",\\n\\nUse this secure link to verify your Gist-Up email address within 30 minutes:\\n\\n" + verifyUrl + "\\n\\nThis link can only be used once."
+        text: "Hello " + (found.rows[0].full_name || "there") + ",\n\nUse this secure link to verify your Gist-Up email address within 30 minutes:\n\n" + verifyUrl + "\n\nThis link can only be used once."
       });
     }
     return res.json({ ok: true, message: genericMessage });
