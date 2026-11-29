@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import posthog from "./posthog";
 import { Home, Compass, Users, MessageCircle, Bell, Bookmark, Settings, Plus, Search, Heart, MessageSquare, Repeat2, Send, Image as ImageIcon, Smile, Menu, X, ArrowRight, TrendingUp, MoreHorizontal, UserRound, ShieldCheck, SlidersHorizontal, Hash, Mail, Lock, Eye, EyeOff, ChevronRight, Check, Paperclip, SmilePlus, BarChart3, Megaphone, CircleHelp, LogOut, Globe2, Moon, Shield, Trash2, Archive, Ban, Flag, Camera, Pencil, Share2, Flame, Clock, UserPlus, FileText, BookOpen, Bot, ArrowUpRight, ArrowDownToLine, Video, Wallet, Coins, History, Gift } from "lucide-react";
 import "./index.css";
 
@@ -371,17 +372,30 @@ function App() {
     } catch (error) { notify(error.message || "Couldn't save this decision."); }
   }
 
+  const [assistantConversationId, setAssistantConversationId] = useState("");
+  function createGistyConversationId() { return crypto.randomUUID ? crypto.randomUUID() : "gisty-" + Date.now() + "-" + Math.random().toString(36).slice(2); }
   useEffect(() => {
-    if (!authUser?.id) { setAssistantMessages([]); return; }
-    try { const savedChat = JSON.parse(localStorage.getItem("gistup:gisty-chat:" + authUser.id) || "[]"); setAssistantMessages(Array.isArray(savedChat) ? savedChat.slice(-40) : []); }
-    catch { setAssistantMessages([]); }
+    if (!authUser?.id) { setAssistantMessages([]); setAssistantConversationId(""); return; }
+    const conversationKey = "gistup:gisty-conversation:" + authUser.id;
+    try {
+      const savedChat = JSON.parse(localStorage.getItem("gistup:gisty-chat:" + authUser.id) || "[]");
+      setAssistantMessages(Array.isArray(savedChat) ? savedChat.slice(-40) : []);
+      const conversationId = localStorage.getItem(conversationKey) || createGistyConversationId();
+      localStorage.setItem(conversationKey, conversationId);
+      setAssistantConversationId(conversationId);
+    } catch { setAssistantMessages([]); setAssistantConversationId(createGistyConversationId()); }
   }, [authUser?.id]);
   function saveGistyMessages(messages) {
     if (!authUser?.id) return;
     try { const safeMessages = messages.slice(-40).map(({ role, content, imageUrl }) => ({ role, content, ...(imageUrl && imageUrl.length < 120000 ? { imageUrl } : {}) })); localStorage.setItem("gistup:gisty-chat:" + authUser.id, JSON.stringify(safeMessages)); }
     catch { try { localStorage.setItem("gistup:gisty-chat:" + authUser.id, JSON.stringify(messages.slice(-20).filter(item => !item.imageUrl).map(({ role, content }) => ({ role, content })))); } catch {} }
   }
-  function startNewGistyChat() { setAssistantMessages([]); if (authUser?.id) { try { localStorage.removeItem("gistup:gisty-chat:" + authUser.id); } catch {} } }
+  function startNewGistyChat() {
+    const conversationId = createGistyConversationId();
+    setAssistantConversationId(conversationId);
+    setAssistantMessages([]);
+    if (authUser?.id) { try { localStorage.removeItem("gistup:gisty-chat:" + authUser.id); localStorage.setItem("gistup:gisty-conversation:" + authUser.id, conversationId); } catch {} }
+  }
   const [communityJoined, setCommunityJoined] = useState([]);
   const [communities, setCommunities] = useState([]);
   const [communityFormOpen, setCommunityFormOpen] = useState(false);
@@ -514,6 +528,15 @@ function App() {
     }
   }
 
+  function identifyUser(user) {
+    if (!user?.id) return;
+    posthog.identify(String(user.id), {
+      ...(user.email ? { email: user.email } : {}),
+      ...(user.full_name ? { name: user.full_name } : {}),
+      ...(user.username ? { username: user.username } : {})
+    });
+  }
+
   useEffect(() => {
     let mounted = true;
     // A password-reset URL must take priority over an existing signed-in session.
@@ -526,6 +549,7 @@ function App() {
       .then(async response => response.ok ? (await response.json()).user : null)
       .then(async user => {
         if (!mounted || !user) return;
+        identifyUser(user);
         setAuthUser(user);
         setAuthMode("app");
         await loadAppData(user);
@@ -612,6 +636,7 @@ function App() {
       if (!response.ok) throw new Error(result.error || "We couldn't complete sign-in. Please try again.");
       const user = result.user;
       if (!user) throw new Error("The account service returned an invalid response. Please try again.");
+      identifyUser(user);
       setAuthUser(user);
       setDisplayName(user.full_name || user.email?.split("@")[0] || "Your profile");
       setHandle("@" + (user.username || user.email?.split("@")[0] || "member"));
@@ -630,6 +655,7 @@ function App() {
     try {
       await fetch(API_BASE + "/api/auth/logout", { method: "POST", credentials: "include" });
     } catch {}
+    posthog.reset();
     setAuthUser(null);
     setAuthMode("welcome");
     setPassword("");
@@ -872,9 +898,14 @@ function App() {
     const prompt = assistantStudyMode ? "You are Gisty Study Assistant, a patient learning coach for school students. Help the student understand rather than simply copy answers. Explain concepts in age-appropriate, clear steps; ask guiding questions when useful; show working for calculations; help brainstorm and structure essays without writing deceptive submissions; encourage the student to use their own words. If the student shares an assignment question, guide them through it and explain the reasoning.\n\nStudent question: " + rawPrompt : rawPrompt;
     const prior = assistantMessages.slice(-16).map(({ role, content }) => ({ role, content }));
     const nextMessages = [...prior, { role: "user", content: prompt }];
+    const conversationId = assistantConversationId || createGistyConversationId();
+    if (!assistantConversationId) {
+      setAssistantConversationId(conversationId);
+      if (authUser?.id) { try { localStorage.setItem("gistup:gisty-conversation:" + authUser.id, conversationId); } catch {} }
+    }
     setAssistantMessages(nextMessages); saveGistyMessages(nextMessages); setAssistantPrompt(""); setAssistantBusy(true);
     try {
-      const response = await fetch(API_BASE + "/api/ai/chat", { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt, messages: nextMessages }) });
+      const response = await fetch(API_BASE + "/api/ai/chat", { method: "POST", credentials: "include", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ prompt, messages: nextMessages, conversationId }) });
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || "Gisty AI couldn't respond right now.");
       const reply = String(result.reply || "").trim(); if (!reply) throw new Error("Gisty AI returned an empty reply.");
