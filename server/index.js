@@ -7,7 +7,10 @@ import jwt from "jsonwebtoken";
 import cookieParser from "cookie-parser";
 import helmet from "helmet";
 import rateLimit from "express-rate-limit";
-import { randomBytes, createHash } from "node:crypto";
+import { randomBytes, createHash, randomUUID } from "node:crypto";
+import { setupExpressErrorHandler, setupExpressRequestContext } from "posthog-node";
+import posthog from "./posthog.js";
+import { posthogLog, shutdownPosthogLogs } from "./posthog-logs.js";
 
 const { Pool } = pg;
 const app = express();
@@ -39,7 +42,7 @@ app.use((req, res, next) => {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Access-Control-Allow-Credentials", "true");
     res.setHeader("Access-Control-Allow-Methods", "GET, POST, PATCH, DELETE, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+    res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-POSTHOG-DISTINCT-ID, X-POSTHOG-SESSION-ID");
     res.setHeader("Vary", "Origin");
   }
   if (req.method === "OPTIONS") return res.sendStatus(204);
@@ -49,6 +52,7 @@ app.use((req, res, next) => {
 app.use(helmet({ contentSecurityPolicy: false }));
 app.use(express.json({ limit: "16mb" }));
 app.use(cookieParser());
+if (posthog) setupExpressRequestContext(posthog, app);
 
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -247,6 +251,7 @@ app.post("/api/live/sessions", authenticate, liveLimiter, async (req, res) => {
     const session = result.rows[0];
     await client.query("INSERT INTO live_participants (session_id, user_id) VALUES ($1, $2)", [session.id, req.user.id]);
     await client.query("COMMIT");
+    posthog?.capture({ event: "private_live_started" });
     res.status(201).json({ session, role: "host", participants: [{ id: req.user.id, full_name: req.user.full_name, username: req.user.username, avatar_url: req.user.avatar_url }] });
   } catch (error) {
     await client.query("ROLLBACK").catch(() => {});
@@ -541,6 +546,7 @@ app.post("/api/public-live", authenticate, liveLimiter, async (req, res) => {
     const active = await pool.query("SELECT id FROM public_live_rooms WHERE host_user_id = $1 AND status = 'active'", [req.user.id]);
     if (active.rowCount) return res.status(409).json({ error: "You already have an active public broadcast." });
     const result = await pool.query("INSERT INTO public_live_rooms (host_user_id, title) VALUES ($1, $2) RETURNING id, title, status, created_at", [req.user.id, title]);
+    posthog?.capture({ event: "public_live_started" });
     res.status(201).json({ room: result.rows[0], role: "host" });
   } catch (error) { console.error("Public Live start failed:", error?.message || error); res.status(500).json({ error: "Couldn't start public Live." }); }
 });
@@ -741,6 +747,8 @@ app.post("/api/auth/signup", authLimiter, async (req, res) => {
     );
     const user = publicUser(result.rows[0]);
     createSession(res, user);
+    posthog?.capture({ event: "account_created" });
+    posthogLog?.emit({ severityText: "INFO", body: "account created", attributes: { event: "account_created", outcome: "success" } });
     return res.status(201).json({ user });
   } catch (error) {
     console.error("Signup failed:", error?.message || "unknown error");
@@ -764,6 +772,8 @@ app.post("/api/auth/login", authLimiter, async (req, res) => {
     }
     const user = publicUser(row);
     createSession(res, user);
+    posthog?.capture({ event: "user_logged_in" });
+    posthogLog?.emit({ severityText: "INFO", body: "user logged in", attributes: { event: "user_logged_in", outcome: "success" } });
     return res.json({ user });
   } catch (error) {
     console.error("Login failed:", error?.message || "unknown error");
@@ -1062,6 +1072,7 @@ app.post("/api/verification/applications", authenticate, authLimiter, async (req
         });
       } catch (mailError) { console.error("Verification admin email failed:", mailError?.message || "unknown error"); }
     }
+    posthog?.capture({ event: "verification_application_submitted" });
     res.status(201).json({ application: result.rows[0], message: "Your application has been submitted for review." });
   } catch (error) {
     console.error("Verification application failed:", error?.message || "unknown error");
@@ -1193,6 +1204,10 @@ app.post("/api/posts", authenticate, async (req, res) => {
       [req.user.id, content || ((imageUrl || videoUrl) ? " " : ""), imageUrl, videoUrl]
     );
     const row = result.rows[0];
+    posthog?.capture({
+      event: "post_published",
+      properties: { media_type: videoUrl ? "video" : imageUrl ? "image" : "text" }
+    });
     res.status(201).json({ post: {
       id: row.id,
       text: String(row.content || "").trim(),
@@ -1251,6 +1266,36 @@ function builtInGistyReply(prompt) {
   return "I can help with a few Gist Up writing tasks right now: try “Give me post ideas,” “Improve my caption: [paste your caption],” “Suggest hashtags for my post about [topic],” or “Suggest a community topic.”\n\nThis is the built-in starter mode, not a full conversational AI model. We’re keeping it available while we work on a suitable AI provider connection.";
 }
 
+function captureAiGeneration({ req, sessionId, traceId, provider, model, messages, reply, response, data, startedAt, error }) {
+  if (!posthog) return;
+  const usage = data?.usage || data?.usageMetadata || {};
+  try {
+    posthog.capture({
+      distinctId: String(req.user.id),
+      event: "$ai_generation",
+      properties: {
+        $ai_trace_id: traceId,
+        $ai_session_id: sessionId,
+        $ai_span_name: "gisty_chat_completion",
+        $ai_model: model,
+        $ai_provider: provider,
+        $ai_input: [{ role: "system", content: GISTY_SYSTEM_PROMPT }, ...messages],
+        ...(reply ? { $ai_output_choices: [{ role: "assistant", content: reply }] } : {}),
+        ...(usage.prompt_tokens ?? usage.promptTokenCount ? { $ai_input_tokens: usage.prompt_tokens ?? usage.promptTokenCount } : {}),
+        ...(usage.completion_tokens ?? usage.candidatesTokenCount ? { $ai_output_tokens: usage.completion_tokens ?? usage.candidatesTokenCount } : {}),
+        $ai_latency: (Date.now() - startedAt) / 1000,
+        ...(response ? { $ai_http_status: response.status } : {}),
+        ...(data?.choices?.[0]?.finish_reason || data?.candidates?.[0]?.finishReason ? { $ai_stop_reason: data?.choices?.[0]?.finish_reason || data?.candidates?.[0]?.finishReason } : {}),
+        ...(error ? { $ai_is_error: true, $ai_error: error } : {}),
+        $ai_temperature: 0.7,
+        $ai_max_tokens: 600
+      }
+    });
+  } catch {
+    // AI Observability must not affect an LLM response.
+  }
+}
+
 app.get("/api/ai/status", authenticate, async (_req, res) => {
   const provider = process.env.OPENROUTER_API_KEY ? "openrouter" : process.env.GEMINI_API_KEY ? "gemini" : process.env.OPENAI_API_KEY ? "openai" : null;
   const model = provider === "openrouter"
@@ -1270,6 +1315,10 @@ app.post("/api/ai/chat", authenticate, aiLimiter, async (req, res) => {
   const messages = Array.isArray(req.body?.messages) ? req.body.messages.slice(-18).map(item => ({ role: item?.role === "assistant" ? "assistant" : "user", content: String(item?.content || "").slice(0, 2000) })).filter(item => item.content.trim()) : [{ role: "user", content: prompt }];
   while (messages.length && messages[0].role !== "user") messages.shift();
 
+  const conversationId = String(req.body?.conversationId || "");
+  const sessionId = /^[A-Za-z0-9_~.@()!'|:-]+$/.test(conversationId) ? conversationId : `gisty-user-${req.user.id}`;
+  const traceId = randomUUID();
+  const startedAt = Date.now();
   const openRouterKey = process.env.OPENROUTER_API_KEY;
   const geminiKey = process.env.GEMINI_API_KEY;
   const openaiKey = process.env.OPENAI_API_KEY;
@@ -1277,11 +1326,17 @@ app.post("/api/ai/chat", authenticate, aiLimiter, async (req, res) => {
     return res.json({ reply: builtInGistyReply(prompt), mode: "built-in" });
   }
 
-  try {
-    let response;
-    let reply = "";
+  let provider;
+  let model;
+  let response;
+  let data;
+  let reply = "";
+  const capture = error => captureAiGeneration({ req, sessionId, traceId, provider, model, messages, reply, response, data, startedAt, error });
 
+  try {
     if (openRouterKey) {
+      provider = "openrouter";
+      model = process.env.OPENROUTER_MODEL || "openrouter/free";
       response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
         method: "POST",
         headers: {
@@ -1291,7 +1346,7 @@ app.post("/api/ai/chat", authenticate, aiLimiter, async (req, res) => {
           "X-Title": "Gist Up - Gisty AI"
         },
         body: JSON.stringify({
-          model: process.env.OPENROUTER_MODEL || "openrouter/free",
+          model,
           messages: [
             { role: "system", content: GISTY_SYSTEM_PROMPT },
             ...messages.map(item => ({ role: item.role, content: item.content }))
@@ -1300,15 +1355,17 @@ app.post("/api/ai/chat", authenticate, aiLimiter, async (req, res) => {
           temperature: 0.7
         })
       });
-      const data = await response.json().catch(() => ({}));
+      data = await response.json().catch(() => ({}));
       if (!response.ok) {
+        capture("provider_request_failed");
         console.error("OpenRouter provider request failed:", response.status, data?.error?.code || data?.error?.message || "provider_error");
         if (response.status === 429) return res.json({ reply: builtInGistyReply(prompt), mode: "built-in" });
         return res.status(502).json({ error: "Gisty AI couldn't respond right now. Check that your OpenRouter key and free model are available." });
       }
       reply = String(data?.choices?.[0]?.message?.content || "").trim();
     } else if (geminiKey) {
-      const model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
+      provider = "gemini";
+      model = process.env.GEMINI_MODEL || "gemini-2.5-flash";
       response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(geminiKey)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -1318,19 +1375,22 @@ app.post("/api/ai/chat", authenticate, aiLimiter, async (req, res) => {
           generationConfig: { maxOutputTokens: 600, temperature: 0.7 }
         })
       });
-      const data = await response.json().catch(() => ({}));
+      data = await response.json().catch(() => ({}));
       if (!response.ok) {
+        capture("provider_request_failed");
         console.error("Gemini provider request failed:", response.status, data?.error?.status || data?.error?.code || "provider_error");
         if (response.status === 429) return res.json({ reply: builtInGistyReply(prompt), mode: "built-in" });
         return res.status(502).json({ error: "Gisty AI couldn't respond right now. Please try again shortly." });
       }
       reply = String(data?.candidates?.[0]?.content?.parts?.map(part => part.text || "").join("") || "").trim();
     } else {
+      provider = "openai";
+      model = process.env.OPENAI_MODEL || "gpt-4o-mini";
       response = await fetch("https://api.openai.com/v1/chat/completions", {
         method: "POST",
         headers: { "Authorization": "Bearer " + openaiKey, "Content-Type": "application/json" },
         body: JSON.stringify({
-          model: process.env.OPENAI_MODEL || "gpt-4o-mini",
+          model,
           messages: [
             { role: "system", content: GISTY_SYSTEM_PROMPT },
             ...messages.map(item => ({ role: item.role, content: item.content }))
@@ -1339,8 +1399,9 @@ app.post("/api/ai/chat", authenticate, aiLimiter, async (req, res) => {
           temperature: 0.7
         })
       });
-      const data = await response.json().catch(() => ({}));
+      data = await response.json().catch(() => ({}));
       if (!response.ok) {
+        capture("provider_request_failed");
         console.error("OpenAI provider request failed:", response.status, data?.error?.type || "provider_error");
         if (response.status === 429) return res.json({ reply: builtInGistyReply(prompt), mode: "built-in" });
         return res.status(502).json({ error: "Gisty AI couldn't respond right now. Please try again shortly." });
@@ -1348,9 +1409,14 @@ app.post("/api/ai/chat", authenticate, aiLimiter, async (req, res) => {
       reply = String(data?.choices?.[0]?.message?.content || "").trim();
     }
 
-    if (!reply) return res.status(502).json({ error: "Gisty AI returned an empty reply. Please try again." });
+    if (!reply) {
+      capture("empty_completion");
+      return res.status(502).json({ error: "Gisty AI returned an empty reply. Please try again." });
+    }
+    capture();
     return res.json({ reply });
   } catch (error) {
+    capture("provider_connection_failed");
     console.error("AI request failed:", error?.message || "unknown error");
     return res.status(502).json({ error: "Gisty AI couldn't connect right now. Please try again shortly." });
   }
@@ -1479,6 +1545,10 @@ app.post("/api/ads/campaigns", authenticate, async (req, res) => {
       "INSERT INTO ad_campaigns (advertiser_id, name, goal, daily_budget, audience, status) VALUES ($1, $2, $3, $4, $5, 'draft') RETURNING id, name, goal, daily_budget, audience, status, created_at",
       [req.user.id, name, goal, dailyBudget, audience]
     );
+    posthog?.capture({
+      event: "campaign_created",
+      properties: { campaign_goal: goal, daily_budget: dailyBudget }
+    });
     return res.status(201).json({ campaign: result.rows[0] });
   } catch (error) {
     console.error("Campaign creation failed:", error?.message || "unknown error");
@@ -1490,6 +1560,10 @@ app.post("/api/ads/campaigns/:id/submit", authenticate, async (req, res) => {
   try {
     const result = await pool.query("UPDATE ad_campaigns SET status = 'pending_review' WHERE id = $1 AND advertiser_id = $2 AND status = 'draft' RETURNING id, name, goal, daily_budget, audience, status, created_at", [req.params.id, req.user.id]);
     if (!result.rowCount) return res.status(404).json({ error: "Draft campaign not found or already submitted." });
+    posthog?.capture({
+      event: "campaign_submitted",
+      properties: { campaign_goal: result.rows[0].goal, daily_budget: Number(result.rows[0].daily_budget) }
+    });
     return res.json({ campaign: result.rows[0], message: "Campaign submitted for administrator review. It will not run or charge you." });
   } catch (error) {
     console.error("Campaign submission failed:", error?.message || error);
@@ -1766,6 +1840,7 @@ app.post("/api/posts/:id/like", authenticate, async (req, res) => {
       );
     }
     const count = await pool.query("SELECT COUNT(*)::int AS count FROM post_likes WHERE post_id = $1", [req.params.id]);
+    posthog?.capture({ event: "post_liked", properties: { liked } });
     return res.json({ liked, likes: count.rows[0].count });
   } catch (error) {
     console.error("Post like failed:", error?.message || "unknown error");
@@ -1804,6 +1879,7 @@ app.post("/api/posts/:id/comments", authenticate, async (req, res) => {
       "INSERT INTO notifications (recipient_id, actor_id, type, post_id) SELECT p.user_id, $1, 'comment', p.id FROM posts p WHERE p.id = $2 AND p.user_id <> $1 AND COALESCE((SELECT (preferences->>'notificationsEngagement')::boolean FROM user_settings WHERE user_id = p.user_id), TRUE)",
       [req.user.id, req.params.id]
     );
+    posthog?.capture({ event: "comment_published" });
     return res.status(201).json({ comment: { ...result.rows[0], full_name: req.user.full_name, username: req.user.username } });
   } catch (error) {
     console.error("Post comment failed:", error?.message || "unknown error");
@@ -1953,6 +2029,7 @@ app.post("/api/users/:id/follow", authenticate, async (req, res) => {
       "SELECT (SELECT COUNT(*)::int FROM user_follows WHERE follower_id = $1) AS following_count, (SELECT COUNT(*)::int FROM user_follows WHERE followed_id = $1) AS followers_count",
       [targetId]
     );
+    posthog?.capture({ event: "user_followed", properties: { following } });
     return res.json({ following, userId: Number(targetId), followersCount: counts.rows[0].followers_count, myFollowingCount: (await pool.query("SELECT COUNT(*)::int AS count FROM user_follows WHERE follower_id = $1", [req.user.id])).rows[0].count });
   } catch (error) {
     console.error("Follow update failed:", error?.message || "unknown error");
@@ -2003,6 +2080,7 @@ app.post("/api/communities", authenticate, async (req, res) => {
       [req.user.id, name, description]
     );
     await pool.query("INSERT INTO community_memberships (community_id, user_id) VALUES ($1, $2) ON CONFLICT DO NOTHING", [result.rows[0].id, req.user.id]);
+    posthog?.capture({ event: "community_created" });
     return res.status(201).json({ community: { ...result.rows[0], creator_name: req.user.full_name, member_count: 1, is_member: true } });
   } catch (error) {
     console.error("Community creation failed:", error?.message || "unknown error");
@@ -2033,6 +2111,7 @@ app.post("/api/communities/:id/join", authenticate, async (req, res) => {
       await pool.query("DELETE FROM community_memberships WHERE community_id = $1 AND user_id = $2", [communityId, req.user.id]);
     }
     const count = await pool.query("SELECT COUNT(*)::int AS count FROM community_memberships WHERE community_id = $1", [communityId]);
+    posthog?.capture({ event: "community_membership_changed", properties: { joined } });
     return res.json({ joined, member_count: count.rows[0].count });
   } catch (error) {
     console.error("Community membership update failed:", error?.message || "unknown error");
@@ -2110,6 +2189,7 @@ app.post("/api/conversations", authenticate, async (req, res) => {
       "SELECT id FROM conversations WHERE user_a_id = $1 AND user_b_id = $2 LIMIT 1",
       [String(a), String(b)]
     );
+    posthog?.capture({ event: "conversation_started" });
     res.status(201).json({ conversationId: result.rows[0].id });
   } catch (error) {
     console.error("Conversation create failed:", error?.message || "unknown error");
@@ -2175,6 +2255,7 @@ app.post("/api/conversations/:id/messages", authenticate, async (req, res) => {
         text: (req.user.full_name || "Someone") + " sent you a message on Gist-Up. Sign in to your account to read and reply. For privacy, the message itself is not included in this email."
       }).catch(mailError => console.error("Direct message email notification failed:", mailError?.message || "unknown error"));
     }
+    posthog?.capture({ event: "direct_message_sent" });
     res.status(201).json({ message: result.rows[0] });
   } catch (error) {
     console.error("Message send failed:", error?.message || "unknown error");
@@ -2219,6 +2300,7 @@ app.use(express.static(distDir));
 app.get(/.*/, (_req, res) => {
   res.sendFile(path.join(distDir, "index.html"));
 });
+if (posthog) setupExpressErrorHandler(posthog, app);
 
 async function start() {
   if (pool) {
@@ -2618,7 +2700,28 @@ async function start() {
       console.error("Could not initialize database:", error?.message || "unknown error");
     }
   }
-  app.listen(PORT, "0.0.0.0", () => console.log(`Gist Up server listening on port ${PORT}`));
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`Gist Up server listening on port ${PORT}`);
+    posthogLog?.emit({ severityText: "INFO", body: "api server started", attributes: { event: "api_server_started", server_port: PORT } });
+  });
+}
+
+let analyticsShutdownPromise;
+function shutdownAnalytics() {
+  analyticsShutdownPromise ??= Promise.allSettled([
+    shutdownPosthogLogs(),
+    posthog ? posthog.shutdown(3000) : Promise.resolve()
+  ]);
+  return analyticsShutdownPromise;
+}
+
+process.once("beforeExit", () => {
+  void shutdownAnalytics();
+});
+for (const signal of ["SIGTERM", "SIGINT"]) {
+  process.once(signal, () => {
+    void shutdownAnalytics().finally(() => process.exit(0));
+  });
 }
 
 start();
