@@ -36,6 +36,28 @@
   </head>
   <body>
     <div id="root"></div>
+    <script type="module">
+      import posthog from "posthog-js";
+
+      const projectToken = import.meta.env.VITE_POSTHOG_PROJECT_TOKEN;
+      const posthogHost = import.meta.env.VITE_POSTHOG_HOST || "https://us.i.posthog.com";
+
+      // Keep initial analytics minimal: no autocapture, page URLs, user identification,
+      // or session replay. Respect the visitor's browser Do Not Track preference.
+      if (projectToken && projectToken.startsWith("phc_")) {
+        posthog.init(projectToken, {
+          api_host: posthogHost,
+          defaults: "2026-08-30",
+          autocapture: false,
+          capture_pageview: false,
+          capture_pageleave: false,
+          disable_session_recording: true,
+          respect_dnt: true,
+          person_profiles: "identified_only"
+        });
+        posthog.capture("app_loaded");
+      }
+    </script>
     <script>
       if ("serviceWorker" in navigator) {
         window.addEventListener("load", () => {
