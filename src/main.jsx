@@ -4,7 +4,9 @@ import { Home, Compass, Users, MessageCircle, Bell, Bookmark, Settings, Plus, Se
 import "./index.css";
 
 const API_BASE = "https://gist-up-api.onrender.com";
-const hasPasswordResetToken = new URLSearchParams(window.location.search).has("reset");
+const authQuery = new URLSearchParams(window.location.search);
+const hasPasswordResetToken = authQuery.has("reset");
+const hasEmailVerificationToken = authQuery.has("verify");
 
 const seedPosts = [
   { id: 1, name: "Maya Johnson", handle: "@mayaj", time: "18 min ago", initials: "MJ", tone: "lavender", text: "Small reminder: your progress doesn't have to look like anyone else's. Keep showing up for the things that matter to you. 💜", likes: 128, comments: 24, topic: "Lifestyle" },
@@ -96,7 +98,12 @@ function App() {
   const [showArchived, setShowArchived] = useState(false);
   const [messageBusy, setMessageBusy] = useState(false);
   const [settingsTab, setSettingsTab] = useState("Account");
-  const [authMode, setAuthMode] = useState(() => hasPasswordResetToken ? "reset" : "welcome");
+  const [authMode, setAuthMode] = useState(() => hasPasswordResetToken ? "reset" : hasEmailVerificationToken ? "verify" : "welcome");
+  const [emailVerificationToken, setEmailVerificationToken] = useState(() => authQuery.get("verify") || "");
+  const [emailVerificationBusy, setEmailVerificationBusy] = useState(false);
+  const [emailVerificationMessage, setEmailVerificationMessage] = useState("");
+  const [emailVerificationError, setEmailVerificationError] = useState("");
+  const [resendVerificationBusy, setResendVerificationBusy] = useState(false);
   const [resetToken, setResetToken] = useState(() => new URLSearchParams(window.location.search).get("reset") || "");
   const [resetEmail, setResetEmail] = useState("");
   const [resetNewPassword, setResetNewPassword] = useState("");
@@ -553,6 +560,47 @@ function App() {
   }, [showNewMessage, messageSearch]);
 
 
+  useEffect(() => {
+    if (!emailVerificationToken) return;
+    let active = true;
+    setEmailVerificationBusy(true);
+    setEmailVerificationError("");
+    fetch(API_BASE + "/api/auth/verify-email", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ token: emailVerificationToken })
+    }).then(async response => {
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "This verification link is invalid or expired.");
+      if (!active) return;
+      setEmailVerificationMessage(result.message || "Your email is verified. You can now log in.");
+      setEmailVerificationToken("");
+      window.history.replaceState({}, "", window.location.pathname);
+    }).catch(error => { if (active) setEmailVerificationError(error?.message || "We couldn't verify your email."); })
+      .finally(() => { if (active) setEmailVerificationBusy(false); });
+    return () => { active = false; };
+  }, [emailVerificationToken]);
+
+  async function resendEmailVerification() {
+    setEmailVerificationError("");
+    setEmailVerificationMessage("");
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      setEmailVerificationError("Enter the email address you used to create your account.");
+      return;
+    }
+    setResendVerificationBusy(true);
+    try {
+      const response = await fetch(API_BASE + "/api/auth/resend-verification", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: email.trim().toLowerCase() })
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "We couldn't send a new verification link.");
+      setEmailVerificationMessage(result.message || "If an unverified account exists, a new link will be sent.");
+    } catch (error) {
+      setEmailVerificationError(error?.message || "We couldn't send a new verification link.");
+    } finally { setResendVerificationBusy(false); }
+  }
+
   async function requestPasswordReset() {
     setResetError(""); setResetMessage("");
     if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(resetEmail.trim())) {
@@ -609,7 +657,26 @@ function App() {
         body: JSON.stringify({ fullName: fullName.trim(), email: email.trim().toLowerCase(), password })
       });
       const result = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(result.error || "We couldn't complete sign-in. Please try again.");
+      if (!response.ok) {
+        if (authMode === "signup" && response.status === 503) {
+          setEmail(email.trim().toLowerCase());
+          setEmailVerificationError(result.error || "We couldn't send your verification email. You can try again below.");
+          setEmailVerificationMessage("");
+          setAuthMode("verify");
+          setAuthError("");
+          return;
+        }
+        throw new Error(result.error || "We couldn't complete sign-in. Please try again.");
+      }
+      if (authMode === "signup" && result.verificationRequired) {
+        setEmail(email.trim().toLowerCase());
+        setPassword("");
+        setEmailVerificationMessage(result.message || "Check your inbox for a verification link. It expires in 30 minutes.");
+        setEmailVerificationError("");
+        setAuthMode("verify");
+        setAuthError("");
+        return;
+      }
       const user = result.user;
       if (!user) throw new Error("The account service returned an invalid response. Please try again.");
       setAuthUser(user);
@@ -1579,7 +1646,7 @@ function App() {
     </section></div>;
   }
   function AuthPage() {
-    return <div className="auth-shell"><div className="auth-left"><button className="brand auth-brand" onClick={()=>setAuthMode("welcome")}><span className="brand-mark"><img src="/gist-up-mark.svg" alt="" /></span><span>gist<span className="brand-up">up</span></span></button><div className="auth-promo"><span className="welcome-pill">YOUR PEOPLE. YOUR STORIES.</span><h1>A little more connection.<br/><span>A lot more you.</span></h1><p>Share your story, discover new perspectives, and find the people who make your world feel bigger.</p><div className="auth-floating-card"><div className="mini-avatars"><i>M</i><i>D</i><i>A</i></div><strong>Real people. Shared moments.</strong><small>Your next favourite conversation is out there.</small></div></div><div className="auth-foot">Made for the stories that bring us together. · © 2026 Gist Up</div></div><div className="auth-right"><div className="auth-form-wrap">{authMode==="forgot"?<><button className="back-link" onClick={()=>{setAuthMode("login");setResetError("");setResetMessage("");}}>← Back to log in</button><span className="eyebrow">ACCOUNT RECOVERY</span><h2>Forgot your password?</h2><p>Enter the email address linked to your Gist-Up account. We'll send a secure reset link if an account matches.</p><label className="auth-label">Email address<input type="email" value={resetEmail} onChange={e=>setResetEmail(e.target.value)} placeholder="you@example.com"/></label><button className="primary-button auth-main-btn" onClick={requestPasswordReset} disabled={resetBusy}>{resetBusy?"Sending…":"Send reset link"} <ArrowRight size={16}/></button>{resetMessage&&<p className="preview-note" role="status">{resetMessage}</p>}{resetError&&<p className="auth-error" role="alert">{resetError}</p>}</>:authMode==="reset"?<><span className="eyebrow">ACCOUNT RECOVERY</span><h2>Choose a new password</h2><p>Your reset link is valid for 30 minutes and can only be used once.</p><label className="auth-label">New password<input type="password" autoComplete="new-password" value={resetNewPassword} onChange={e=>setResetNewPassword(e.target.value)} placeholder="At least 8 characters"/></label><label className="auth-label">Confirm new password<input type="password" autoComplete="new-password" value={resetConfirmPassword} onChange={e=>setResetConfirmPassword(e.target.value)} placeholder="Enter your new password again"/></label><button className="primary-button auth-main-btn" onClick={submitPasswordReset} disabled={resetBusy||!resetNewPassword||!resetConfirmPassword}>{resetBusy?"Updating…":"Reset password"} <Lock size={16}/></button>{resetMessage&&<p className="preview-note" role="status">{resetMessage}</p>}{resetError&&<p className="auth-error" role="alert">{resetError}</p>}</> : authMode==="welcome"?<><div className="auth-mobile-logo"><span className="brand-mark"><img src="/gist-up-mark.svg" alt="" /></span> gist<span className="brand-up">up</span></div><span className="eyebrow">WELCOME TO GIST UP</span><h2>Your people are here.</h2><p>Join conversations, share what matters, and make your space your own.</p><button className="primary-button auth-main-btn" onClick={()=>setAuthMode("signup")}>Create your account <ArrowRight size={17}/></button><button className="google-button" onClick={()=>notify("Google sign-in is not connected in this preview.")}><span className="google-g">G</span> Continue with Google</button><div className="auth-separator"><span>or</span></div><button className="outline-button auth-main-btn" onClick={()=>setAuthMode("login")}>Log in</button><button className="text-button preview-entry" onClick={()=>setAuthMode("app")}>Explore the website preview <ArrowRight size={15}/></button><small>By continuing, you agree to our Terms and Privacy Policy.</small></>:<><button className="back-link" onClick={()=>setAuthMode("welcome")}>← Back</button><span className="eyebrow">{authMode==="signup"?"GET STARTED":"WELCOME BACK"}</span><h2>{authMode==="signup"?"Create your account":"Log in to Gist Up"}</h2><p>{authMode==="signup"?"A few details and you're on your way.":"Your people and conversations are waiting."}</p>{authMode==="signup"&&<label className="auth-label">Full name<input value={fullName} onChange={e=>setFullName(e.target.value)} placeholder="Your full name"/></label>}<label className="auth-label">Email address<input type="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="you@example.com"/></label><label className="auth-label">Password<span className="password-input"><input type={showPassword?"text":"password"} value={password} onChange={e=>setPassword(e.target.value)} placeholder="At least 8 characters"/><button onClick={()=>setShowPassword(!showPassword)} type="button" aria-label="Show password">{showPassword?<EyeOff size={17}/>:<Eye size={17}/>}</button></span></label>{authMode==="login"&&<button type="button" className="text-button" onClick={()=>{setResetEmail(email);setResetError("");setResetMessage("");setAuthMode("forgot");}}>Forgot password?</button>}<button className="primary-button auth-main-btn" onClick={submitAuth} disabled={authBusy}>{authBusy ? "Please wait…" : authMode==="signup" ? "Create account" : "Log in"} <ArrowRight size={16}/></button>{authError && <p className="auth-error" role="alert">{authError}</p>}<div className="auth-switch">{authMode==="signup"?"Already have an account?":"New to Gist Up?"} <button onClick={()=>setAuthMode(authMode==="signup"?"login":"signup")}>{authMode==="signup"?"Log in":"Create an account"}</button></div><small>"Your account is protected by the Gist Up account service."</small></>}</div></div></div>;
+    return <div className="auth-shell"><div className="auth-left"><button className="brand auth-brand" onClick={()=>setAuthMode("welcome")}><span className="brand-mark"><img src="/gist-up-mark.svg" alt="" /></span><span>gist<span className="brand-up">up</span></span></button><div className="auth-promo"><span className="welcome-pill">YOUR PEOPLE. YOUR STORIES.</span><h1>A little more connection.<br/><span>A lot more you.</span></h1><p>Share your story, discover new perspectives, and find the people who make your world feel bigger.</p><div className="auth-floating-card"><div className="mini-avatars"><i>M</i><i>D</i><i>A</i></div><strong>Real people. Shared moments.</strong><small>Your next favourite conversation is out there.</small></div></div><div className="auth-foot">Made for the stories that bring us together. · © 2026 Gist Up</div></div><div className="auth-right"><div className="auth-form-wrap">{authMode==="verify"?<><button className="back-link" onClick={()=>{setAuthMode("login");setEmailVerificationError("");}}>← Back to log in</button><span className="eyebrow">EMAIL VERIFICATION</span><h2>Check your inbox</h2><p>Verify your email address to activate your new Gist-Up account. The link is valid for 30 minutes and can only be used once.</p><label className="auth-label">Email address<input type="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="you@example.com"/></label>{emailVerificationBusy&&<p className="preview-note" role="status">Verifying your email…</p>}{emailVerificationMessage&&<p className="preview-note" role="status">{emailVerificationMessage}</p>}{emailVerificationError&&<p className="auth-error" role="alert">{emailVerificationError}</p>}<button className="primary-button auth-main-btn" onClick={resendEmailVerification} disabled={resendVerificationBusy}>{resendVerificationBusy?"Sending…":"Resend verification link"} <ArrowRight size={16}/></button><button className="text-button" onClick={()=>{setAuthMode("login");setEmailVerificationMessage("");setEmailVerificationError("");}}>Go to log in</button></>:authMode==="forgot"?<><button className="back-link" onClick={()=>{setAuthMode("login");setResetError("");setResetMessage("");}}>← Back to log in</button><span className="eyebrow">ACCOUNT RECOVERY</span><h2>Forgot your password?</h2><p>Enter the email address linked to your Gist-Up account. We'll send a secure reset link if an account matches.</p><label className="auth-label">Email address<input type="email" value={resetEmail} onChange={e=>setResetEmail(e.target.value)} placeholder="you@example.com"/></label><button className="primary-button auth-main-btn" onClick={requestPasswordReset} disabled={resetBusy}>{resetBusy?"Sending…":"Send reset link"} <ArrowRight size={16}/></button>{resetMessage&&<p className="preview-note" role="status">{resetMessage}</p>}{resetError&&<p className="auth-error" role="alert">{resetError}</p>}</>:authMode==="reset"?<><span className="eyebrow">ACCOUNT RECOVERY</span><h2>Choose a new password</h2><p>Your reset link is valid for 30 minutes and can only be used once.</p><label className="auth-label">New password<input type="password" autoComplete="new-password" value={resetNewPassword} onChange={e=>setResetNewPassword(e.target.value)} placeholder="At least 8 characters"/></label><label className="auth-label">Confirm new password<input type="password" autoComplete="new-password" value={resetConfirmPassword} onChange={e=>setResetConfirmPassword(e.target.value)} placeholder="Enter your new password again"/></label><button className="primary-button auth-main-btn" onClick={submitPasswordReset} disabled={resetBusy||!resetNewPassword||!resetConfirmPassword}>{resetBusy?"Updating…":"Reset password"} <Lock size={16}/></button>{resetMessage&&<p className="preview-note" role="status">{resetMessage}</p>}{resetError&&<p className="auth-error" role="alert">{resetError}</p>}</> : authMode==="welcome"?<><div className="auth-mobile-logo"><span className="brand-mark"><img src="/gist-up-mark.svg" alt="" /></span> gist<span className="brand-up">up</span></div><span className="eyebrow">WELCOME TO GIST UP</span><h2>Your people are here.</h2><p>Join conversations, share what matters, and make your space your own.</p><button className="primary-button auth-main-btn" onClick={()=>setAuthMode("signup")}>Create your account <ArrowRight size={17}/></button><button className="google-button" onClick={()=>notify("Google sign-in is not connected in this preview.")}><span className="google-g">G</span> Continue with Google</button><div className="auth-separator"><span>or</span></div><button className="outline-button auth-main-btn" onClick={()=>setAuthMode("login")}>Log in</button><button className="text-button preview-entry" onClick={()=>setAuthMode("app")}>Explore the website preview <ArrowRight size={15}/></button><small>By continuing, you agree to our Terms and Privacy Policy.</small></>:<><button className="back-link" onClick={()=>setAuthMode("welcome")}>← Back</button><span className="eyebrow">{authMode==="signup"?"GET STARTED":"WELCOME BACK"}</span><h2>{authMode==="signup"?"Create your account":"Log in to Gist Up"}</h2><p>{authMode==="signup"?"A few details and you're on your way.":"Your people and conversations are waiting."}</p>{authMode==="signup"&&<label className="auth-label">Full name<input value={fullName} onChange={e=>setFullName(e.target.value)} placeholder="Your full name"/></label>}<label className="auth-label">Email address<input type="email" value={email} onChange={e=>setEmail(e.target.value)} placeholder="you@example.com"/></label><label className="auth-label">Password<span className="password-input"><input type={showPassword?"text":"password"} value={password} onChange={e=>setPassword(e.target.value)} placeholder="At least 8 characters"/><button onClick={()=>setShowPassword(!showPassword)} type="button" aria-label="Show password">{showPassword?<EyeOff size={17}/>:<Eye size={17}/>}</button></span></label>{authMode==="login"&&<button type="button" className="text-button" onClick={()=>{setResetEmail(email);setResetError("");setResetMessage("");setAuthMode("forgot");}}>Forgot password?</button>}<button className="primary-button auth-main-btn" onClick={submitAuth} disabled={authBusy}>{authBusy ? "Please wait…" : authMode==="signup" ? "Create account" : "Log in"} <ArrowRight size={16}/></button>{authError && <p className="auth-error" role="alert">{authError}</p>}{authMode==="login"&&authError.toLowerCase().includes("verify")&&<button type="button" className="text-button" onClick={()=>{setEmailVerificationError("");setEmailVerificationMessage("");setAuthMode("verify");}}>Resend verification link</button>}<div className="auth-switch">{authMode==="signup"?"Already have an account?":"New to Gist Up?"} <button onClick={()=>setAuthMode(authMode==="signup"?"login":"signup")}>{authMode==="signup"?"Log in":"Create an account"}</button></div><small>"Your account is protected by the Gist Up account service."</small></>}</div></div></div>;
   }
   if (authMode!=="app") return <>{AuthPage()}{notice&&<div className="toast" role="status">{notice}</div>}</>;
   async function prepareLiveCamera() {

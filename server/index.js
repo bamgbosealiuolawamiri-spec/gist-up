@@ -736,15 +736,92 @@ app.post("/api/auth/signup", authLimiter, async (req, res) => {
     const passwordHash = await bcrypt.hash(password, 12);
     const username = await availableUsername(email.split("@")[0]);
     const result = await pool.query(
-      "INSERT INTO users (full_name, email, password_hash, username) VALUES ($1, $2, $3, $4) RETURNING id, email, full_name, username, bio, avatar_url, created_at",
+      "INSERT INTO users (full_name, email, password_hash, username, email_verified) VALUES ($1, $2, $3, $4, FALSE) RETURNING id, email, full_name",
       [fullName, email, passwordHash, username]
     );
-    const user = publicUser(result.rows[0]);
-    createSession(res, user);
-    return res.status(201).json({ user });
+    const rawToken = randomBytes(32).toString("hex");
+    const tokenHash = createHash("sha256").update(rawToken).digest("hex");
+    await pool.query(
+      "INSERT INTO email_verification_tokens (user_id, token_hash, expires_at) VALUES ($1, $2, NOW() + INTERVAL '30 minutes')",
+      [result.rows[0].id, tokenHash]
+    );
+    const webUrl = String(process.env.GISTUP_WEB_URL || "https://gist-up.onrender.com").replace(/\/$/, "");
+    const verifyUrl = webUrl + "/?verify=" + encodeURIComponent(rawToken);
+    try {
+      await sendAppEmail({
+        to: email,
+        subject: "Verify your Gist-Up email",
+        text: "Hello " + (result.rows[0].full_name || "there") + ",\n\nWelcome to Gist-Up. Confirm your email address using the secure link below within 30 minutes:\n\n" + verifyUrl + "\n\nThis link can only be used once. If you did not create this account, you can ignore this email."
+      });
+    } catch (emailError) {
+      console.error("Signup verification email could not be sent:", emailError?.message || "unknown error");
+      return res.status(503).json({ error: "Your account is saved but the verification email could not be sent. Check the email address and use Resend verification to try again." });
+    }
+    return res.status(201).json({ ok: true, verificationRequired: true, message: "Check your inbox for a verification link. It expires in 30 minutes." });
   } catch (error) {
     console.error("Signup failed:", error?.message || "unknown error");
     return res.status(500).json({ error: "We couldn't create your account right now. Please try again." });
+  }
+});
+
+app.post("/api/auth/verify-email", authLimiter, async (req, res) => {
+  if (!requireConfig(res)) return;
+  const token = String(req.body?.token || "");
+  if (!/^[a-f0-9]{64}$/i.test(token)) return res.status(400).json({ error: "This verification link is invalid or has expired. Request a new one." });
+  const tokenHash = createHash("sha256").update(token).digest("hex");
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const found = await client.query(
+      "SELECT id, user_id FROM email_verification_tokens WHERE token_hash=$1 AND expires_at>NOW() AND used_at IS NULL FOR UPDATE",
+      [tokenHash]
+    );
+    if (!found.rowCount) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({ error: "This verification link is invalid, expired, or already used. Request a new one." });
+    }
+    await client.query("UPDATE users SET email_verified=TRUE WHERE id=$1", [found.rows[0].user_id]);
+    await client.query("UPDATE email_verification_tokens SET used_at=NOW() WHERE user_id=$1 AND used_at IS NULL", [found.rows[0].user_id]);
+    await client.query("COMMIT");
+    return res.json({ ok: true, message: "Your email is verified. You can now log in to Gist-Up." });
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    console.error("Email verification failed:", error?.message || "unknown error");
+    return res.status(500).json({ error: "We couldn't verify your email right now. Please try again." });
+  } finally {
+    client.release();
+  }
+});
+
+app.post("/api/auth/resend-verification", authLimiter, async (req, res) => {
+  if (!requireConfig(res)) return;
+  const email = String(req.body?.email || "").trim().toLowerCase();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 254) {
+    return res.status(400).json({ error: "Enter a valid email address." });
+  }
+  const genericMessage = "If an unverified account exists for that email, a new verification link will be sent.";
+  try {
+    const found = await pool.query("SELECT id, full_name FROM users WHERE email=$1 AND email_verified=FALSE LIMIT 1", [email]);
+    if (found.rowCount) {
+      const rawToken = randomBytes(32).toString("hex");
+      const tokenHash = createHash("sha256").update(rawToken).digest("hex");
+      await pool.query("UPDATE email_verification_tokens SET used_at=NOW() WHERE user_id=$1 AND used_at IS NULL", [found.rows[0].id]);
+      await pool.query(
+        "INSERT INTO email_verification_tokens (user_id, token_hash, expires_at) VALUES ($1,$2,NOW()+INTERVAL '30 minutes')",
+        [found.rows[0].id, tokenHash]
+      );
+      const webUrl = String(process.env.GISTUP_WEB_URL || "https://gist-up.onrender.com").replace(/\/$/, "");
+      const verifyUrl = webUrl + "/?verify=" + encodeURIComponent(rawToken);
+      await sendAppEmail({
+        to: email,
+        subject: "Your Gist-Up verification link",
+        text: "Hello " + (found.rows[0].full_name || "there") + ",\n\nUse this secure link to verify your Gist-Up email address within 30 minutes:\n\n" + verifyUrl + "\n\nThis link can only be used once."
+      });
+    }
+    return res.json({ ok: true, message: genericMessage });
+  } catch (error) {
+    console.error("Verification resend failed:", error?.message || "unknown error");
+    return res.status(503).json({ error: "We couldn't send a verification email right now. Please try again later." });
   }
 });
 
@@ -755,12 +832,15 @@ app.post("/api/auth/login", authLimiter, async (req, res) => {
   if (!email || !password) return res.status(400).json({ error: "Enter your email address and password." });
   try {
     const result = await pool.query(
-      "SELECT id, email, full_name, username, bio, avatar_url, password_hash, account_status, account_status_reason, account_status_action, account_suspension_until, created_at FROM users WHERE email = $1 LIMIT 1",
+      "SELECT id, email, full_name, username, bio, avatar_url, password_hash, email_verified, account_status, account_status_reason, account_status_action, account_suspension_until, created_at FROM users WHERE email = $1 LIMIT 1",
       [email]
     );
     const row = result.rows[0];
     if (!row || !(await bcrypt.compare(password, row.password_hash))) {
       return res.status(401).json({ error: "The email or password is incorrect." });
+    }
+    if (row.email_verified === false) {
+      return res.status(403).json({ error: "Please verify your email before logging in. Use Resend verification to get a new link." });
     }
     const user = publicUser(row);
     createSession(res, user);
@@ -2244,6 +2324,19 @@ async function start() {
         )
       `);
       await pool.query("CREATE INDEX IF NOT EXISTS password_reset_tokens_user_idx ON password_reset_tokens (user_id, created_at DESC)");
+      // Existing accounts remain verified; only newly registered accounts must verify their email.
+      await pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS email_verified BOOLEAN NOT NULL DEFAULT TRUE");
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS email_verification_tokens (
+          id BIGSERIAL PRIMARY KEY,
+          user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          token_hash CHAR(64) NOT NULL UNIQUE,
+          expires_at TIMESTAMPTZ NOT NULL,
+          used_at TIMESTAMPTZ,
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+        )
+      `);
+      await pool.query("CREATE INDEX IF NOT EXISTS email_verification_tokens_user_idx ON email_verification_tokens (user_id, created_at DESC)");
       await pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS username VARCHAR(30)");
       await pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS bio VARCHAR(160) NOT NULL DEFAULT ''");
       await pool.query("ALTER TABLE users ADD COLUMN IF NOT EXISTS avatar_url TEXT");
