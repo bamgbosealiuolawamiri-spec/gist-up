@@ -1687,7 +1687,6 @@ app.get("/api/likes/me", authenticate, async (req, res) => {
 
 app.get("/api/comments/me", authenticate, async (req, res) => {
   try {
-    if (!includeArchived) await pool.query(`INSERT INTO conversations (user_a_id,user_b_id) SELECT LEAST(f.follower_id,f.followed_id),GREATEST(f.follower_id,f.followed_id) FROM user_follows f WHERE f.follower_id=$1 AND NOT EXISTS (SELECT 1 FROM user_blocks b WHERE (b.blocker_id=f.follower_id AND b.blocked_id=f.followed_id) OR (b.blocker_id=f.followed_id AND b.blocked_id=f.follower_id)) ON CONFLICT (user_a_id,user_b_id) DO NOTHING`,[req.user.id]);
     const result = await pool.query(
       `SELECT c.id, c.content, c.created_at, p.id AS post_id, p.content AS post_content,
               u.full_name AS post_author_name, u.username AS post_author_username
