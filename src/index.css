@@ -264,3 +264,54 @@
 
 /* Help centre and account appeals */
 .help-centre{gap:16px}.help-topic-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;margin-top:14px}.help-topic-card{padding:14px;border:1px solid var(--line);border-radius:13px;background:#fbfaff}.help-topic-card strong{font-size:12px}.help-topic-card p{font-size:11px;line-height:1.6;color:var(--muted);margin:7px 0 0}.account-appeal-screen{max-width:760px;margin:0 auto}.account-status-panel{border-color:#f0c8ce;background:linear-gradient(145deg,#fff8f8,#fff)}.account-status-panel h2{font-size:23px;margin:12px 0}.account-status-panel p{font-size:13px;line-height:1.7;color:#625d6d}.appeal-history-row{display:grid;grid-template-columns:1fr auto;gap:8px;padding:13px 0;border-top:1px solid var(--line)}.appeal-history-row>div{display:grid;gap:4px}.appeal-history-row span,.appeal-history-row p{font-size:11px;color:var(--muted)}.appeal-status{background:#f3f0fa;color:#625a78}.appeal-status.pending,.appeal-status.open{background:#fff7e6;color:#956000}.appeal-status.approved,.appeal-status.resolved,.appeal-status.active{background:#e9f8ef;color:#167344}.appeal-status.rejected,.appeal-status.suspended,.appeal-status.banned{background:#fff0f1;color:#b42336}.appeal-status.restricted,.appeal-status.in_review{background:#eef3ff;color:#3158a5}.moderation-account-card{margin:12px 0}.moderation-account-card .verification-actions{flex-wrap:wrap}.moderation-account-card small{display:block;color:var(--muted);font-size:10px;margin-top:7px}@media(max-width:600px){.help-topic-grid{grid-template-columns:1fr}.moderation-account-card .verification-actions button{flex:1 1 42%}.account-status-panel h2{font-size:20px}}
+
+
+/* Hashtags, refreshed messaging and campaign workspace */
+.inline-hashtag{display:inline;border:0;background:transparent;color:var(--purple);font:inherit;font-weight:750;padding:0 1px;cursor:pointer}
+.inline-hashtag:hover{text-decoration:underline;text-underline-offset:3px}
+.post-copy .inline-hashtag{vertical-align:baseline}
+.messages-layout{grid-template-columns:minmax(230px,.82fr) minmax(0,1.45fr);border-radius:18px;box-shadow:0 8px 28px rgba(37,25,76,.045)}
+.message-list-panel{background:linear-gradient(180deg,#fff 0%,#fcfbff 100%)}
+.message-list-head{padding:19px 16px 12px}
+.message-list-head h2{font-size:16px;letter-spacing:-.02em}
+.search-small{border:1px solid #eeebf5;border-radius:11px;background:#faf9fd}
+.search-small:focus-within{border-color:#c9b8ff;box-shadow:0 0 0 3px rgba(119,83,220,.09)}
+.search-small input{font-size:12px}
+.conversation-row{padding:14px 13px;gap:11px;transition:background .18s ease}
+.conversation-copy strong{font-size:12px}
+.conversation-copy small{font-size:10px;max-width:170px}
+.conversation-meta small{font-size:9px}
+.chat-panel{background:#fff}
+.chat-head{padding:16px 18px;min-height:70px}
+.chat-head strong{font-size:13px}
+.chat-head span{font-size:10px}
+.chat-history{padding:20px 22px;gap:15px;background:linear-gradient(180deg,#fff 0%,#fcfbff 100%)}
+.chat-message{max-width:min(78%,520px)}
+.chat-message p{padding:12px 15px;border-radius:5px 16px 16px 16px;font-size:12px;line-height:1.65;overflow-wrap:anywhere}
+.chat-message.mine p{border-radius:16px 5px 16px 16px}
+.chat-message small{font-size:9px}
+.chat-compose{gap:9px;padding:13px 15px;border-top:1px solid #eeeaf5;background:#fff}
+.chat-compose input{min-width:0;flex:1;border:1px solid #eeeaf5;border-radius:999px;background:#faf9fd;padding:12px 15px;font-size:12px;outline:0}
+.chat-compose input:focus{border-color:#c9b8ff;box-shadow:0 0 0 3px rgba(119,83,220,.09)}
+.chat-compose .icon-button{width:38px;height:38px;flex:0 0 38px;border-radius:50%;background:#f6f3ff}
+.chat-compose .send-message{width:40px;height:40px;min-width:40px;border-radius:50%;padding:0;display:grid;place-items:center}
+.chat-note{padding:0 16px 12px;margin:0;background:#fff;font-size:9px}
+.ads-summary-grid .stat-card{min-height:112px}
+.ads-summary-grid .stat-card b{font-size:25px;letter-spacing:-.04em}
+.ads-summary-grid .stat-card small{line-height:1.45}
+@media(max-width:760px){
+  .messages-layout{display:flex;flex-direction:column;min-height:0;overflow:visible;gap:12px;border:0;background:transparent;box-shadow:none}
+  .message-list-panel,.chat-panel{border:1px solid var(--line);border-radius:16px;overflow:hidden;background:#fff;min-height:0}
+  .message-list-panel{max-height:340px;overflow:auto}
+  .chat-panel{min-height:420px}
+  .message-list-head{padding:15px 14px 10px}
+  .conversation-row{padding:12px}
+  .chat-history{min-height:230px;padding:16px 13px}
+  .chat-message{max-width:88%}
+  .chat-compose{padding:10px;gap:6px}
+  .chat-compose input{font-size:16px;padding:11px 13px}
+  .chat-compose .icon-button{width:36px;height:36px;flex-basis:36px}
+  .chat-compose .send-message{width:38px;height:38px;min-width:38px}
+  .chat-note{padding:0 12px 10px}
+  .ads-summary-grid{grid-template-columns:1fr}
+}
