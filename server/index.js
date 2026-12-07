@@ -2127,7 +2127,9 @@ app.get("/api/conversations/:id/messages", authenticate, async (req, res) => {
     if (blockCheck.rowCount) return res.status(403).json({ error: "Messaging is unavailable for this conversation." });
     const result = await pool.query(
       `SELECT m.id, m.content, m.created_at, m.sender_id,
-              u.full_name AS sender_name, u.username AS sender_username
+              u.full_name AS sender_name, u.username AS sender_username,
+              (SELECT COALESCE(json_agg(json_build_object('reaction', r.reaction, 'count', r.count)), '[]'::json)
+               FROM (SELECT reaction, COUNT(*)::int AS count FROM direct_message_reactions WHERE message_id = m.id GROUP BY reaction) r) AS reactions
        FROM direct_messages m JOIN users u ON u.id = m.sender_id
        WHERE m.conversation_id = $1
        ORDER BY m.created_at ASC, m.id ASC
