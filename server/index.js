@@ -2127,7 +2127,9 @@ app.get("/api/conversations/:id/messages", authenticate, async (req, res) => {
     if (blockCheck.rowCount) return res.status(403).json({ error: "Messaging is unavailable for this conversation." });
     const result = await pool.query(
       `SELECT m.id, m.content, m.created_at, m.sender_id,
-              u.full_name AS sender_name, u.username AS sender_username
+              u.full_name AS sender_name, u.username AS sender_username,
+              (SELECT COALESCE(json_agg(json_build_object('reaction', r.reaction, 'count', r.count)), '[]'::json)
+               FROM (SELECT reaction, COUNT(*)::int AS count FROM direct_message_reactions WHERE message_id = m.id GROUP BY reaction) r) AS reactions
        FROM direct_messages m JOIN users u ON u.id = m.sender_id
        WHERE m.conversation_id = $1
        ORDER BY m.created_at ASC, m.id ASC
@@ -2178,6 +2180,98 @@ app.post("/api/conversations/:id/messages", authenticate, async (req, res) => {
   } catch (error) {
     console.error("Message send failed:", error?.message || "unknown error");
     res.status(500).json({ error: "We couldn't send that message right now." });
+  }
+});
+
+
+app.post("/api/conversations/:id/read", authenticate, async (req, res) => {
+  try {
+    const access = await pool.query("SELECT id FROM conversations WHERE id = $1 AND (user_a_id = $2 OR user_b_id = $2)", [req.params.id, req.user.id]);
+    if (!access.rowCount) return res.status(404).json({ error: "Conversation not found." });
+    await pool.query(
+      `INSERT INTO direct_message_reads (message_id, user_id)
+       SELECT id, $2 FROM direct_messages WHERE conversation_id = $1 AND sender_id <> $2
+       ON CONFLICT (message_id, user_id) DO UPDATE SET read_at = NOW()`,
+      [req.params.id, req.user.id]
+    );
+    return res.json({ ok: true });
+  } catch (error) {
+    console.error("Message read update failed:", error?.message || "unknown error");
+    return res.status(500).json({ error: "We couldn't update read status." });
+  }
+});
+
+app.put("/api/conversations/:id/typing", authenticate, async (req, res) => {
+  try {
+    const access = await pool.query("SELECT id FROM conversations WHERE id = $1 AND (user_a_id = $2 OR user_b_id = $2)", [req.params.id, req.user.id]);
+    if (!access.rowCount) return res.status(404).json({ error: "Conversation not found." });
+    if (req.body?.typing === true) {
+      await pool.query(
+        "INSERT INTO conversation_typing (conversation_id, user_id, updated_at) VALUES ($1, $2, NOW()) ON CONFLICT (conversation_id, user_id) DO UPDATE SET updated_at = NOW()",
+        [req.params.id, req.user.id]
+      );
+    } else {
+      await pool.query("DELETE FROM conversation_typing WHERE conversation_id = $1 AND user_id = $2", [req.params.id, req.user.id]);
+    }
+    return res.json({ ok: true });
+  } catch (error) {
+    console.error("Typing status update failed:", error?.message || "unknown error");
+    return res.status(500).json({ error: "We couldn't update typing status." });
+  }
+});
+
+app.get("/api/conversations/:id/activity", authenticate, async (req, res) => {
+  try {
+    const access = await pool.query(
+      "SELECT CASE WHEN user_a_id = $2 THEN user_b_id ELSE user_a_id END AS other_id FROM conversations WHERE id = $1 AND (user_a_id = $2 OR user_b_id = $2)",
+      [req.params.id, req.user.id]
+    );
+    if (!access.rowCount) return res.status(404).json({ error: "Conversation not found." });
+    const otherId = access.rows[0].other_id;
+    const [typing, reads] = await Promise.all([
+      pool.query("SELECT EXISTS (SELECT 1 FROM conversation_typing WHERE conversation_id = $1 AND user_id = $2 AND updated_at > NOW() - INTERVAL '8 seconds') AS typing", [req.params.id, otherId]),
+      pool.query(
+        `SELECT COALESCE(MAX(r.read_at), NULL) AS seen_at
+         FROM direct_message_reads r JOIN direct_messages m ON m.id = r.message_id
+         WHERE m.conversation_id = $1 AND m.sender_id = $2 AND r.user_id = $3`,
+        [req.params.id, req.user.id, otherId]
+      )
+    ]);
+    return res.json({ typing: typing.rows[0].typing, seen_at: reads.rows[0].seen_at });
+  } catch (error) {
+    console.error("Conversation activity fetch failed:", error?.message || "unknown error");
+    return res.status(500).json({ error: "We couldn't load conversation activity." });
+  }
+});
+
+app.put("/api/messages/:messageId/reaction", authenticate, async (req, res) => {
+  const reaction = String(req.body?.reaction || "");
+  const allowed = ["👍", "❤️", "😂", "😮", "😢", "🔥"];
+  if (reaction && !allowed.includes(reaction)) return res.status(400).json({ error: "Choose a supported reaction." });
+  try {
+    const access = await pool.query(
+      `SELECT m.id, m.conversation_id FROM direct_messages m
+       JOIN conversations c ON c.id = m.conversation_id
+       WHERE m.id = $1 AND (c.user_a_id = $2 OR c.user_b_id = $2)`,
+      [req.params.messageId, req.user.id]
+    );
+    if (!access.rowCount) return res.status(404).json({ error: "Message not found." });
+    if (reaction) {
+      await pool.query(
+        "INSERT INTO direct_message_reactions (message_id, user_id, reaction) VALUES ($1, $2, $3) ON CONFLICT (message_id, user_id) DO UPDATE SET reaction = EXCLUDED.reaction, created_at = NOW()",
+        [req.params.messageId, req.user.id, reaction]
+      );
+    } else {
+      await pool.query("DELETE FROM direct_message_reactions WHERE message_id = $1 AND user_id = $2", [req.params.messageId, req.user.id]);
+    }
+    const result = await pool.query(
+      "SELECT reaction, COUNT(*)::int AS count FROM direct_message_reactions WHERE message_id = $1 GROUP BY reaction ORDER BY reaction",
+      [req.params.messageId]
+    );
+    return res.json({ reactions: result.rows });
+  } catch (error) {
+    console.error("Message reaction update failed:", error?.message || "unknown error");
+    return res.status(500).json({ error: "We couldn't update that reaction." });
   }
 });
 
@@ -2480,7 +2574,34 @@ async function start() {
           created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
         )
       `);
+
       await pool.query("CREATE INDEX IF NOT EXISTS direct_messages_conversation_idx ON direct_messages (conversation_id, created_at, id)");
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS direct_message_reads (
+          message_id BIGINT NOT NULL REFERENCES direct_messages(id) ON DELETE CASCADE,
+          user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          read_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          PRIMARY KEY (message_id, user_id)
+        )
+      `);
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS direct_message_reactions (
+          message_id BIGINT NOT NULL REFERENCES direct_messages(id) ON DELETE CASCADE,
+          user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          reaction VARCHAR(16) NOT NULL CHECK (reaction IN ('👍','❤️','😂','😮','😢','🔥')),
+          created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          PRIMARY KEY (message_id, user_id)
+        )
+      `);
+      await pool.query(`
+        CREATE TABLE IF NOT EXISTS conversation_typing (
+          conversation_id BIGINT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+          user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+          updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+          PRIMARY KEY (conversation_id, user_id)
+        )
+      `);
+
       await pool.query(`
         CREATE TABLE IF NOT EXISTS conversation_archives (
           user_id BIGINT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
