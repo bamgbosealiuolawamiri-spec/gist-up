@@ -88,6 +88,7 @@ function App() {
   const [conversations, setConversations] = useState([]);
   const [activeConversationId, setActiveConversationId] = useState(null);
   const [threadMessages, setThreadMessages] = useState([]);
+  const [chatActivity, setChatActivity] = useState({ typing: false, seen_at: null });
   const [messageDraft, setMessageDraft] = useState("");
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const [messageSearch, setMessageSearch] = useState("");
@@ -1194,6 +1195,7 @@ function App() {
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || "We couldn't load this conversation.");
       setThreadMessages(Array.isArray(result.messages) ? result.messages : []);
+      fetch(API_BASE + "/api/conversations/" + encodeURIComponent(conversationId) + "/read", { method: "POST", credentials: "include" }).catch(() => {});
     } catch (error) {
       notify(error?.message || "We couldn't load this conversation.");
     }
@@ -1241,6 +1243,35 @@ function App() {
     } finally {
       setMessageBusy(false);
     }
+  }
+
+  async function updateMessageReaction(messageId, reaction) {
+    try {
+      const response = await fetch(API_BASE + "/api/messages/" + encodeURIComponent(messageId) + "/reaction", {
+        method: "PUT", credentials: "include", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reaction })
+      });
+      const result = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(result.error || "We couldn't update that reaction.");
+      setThreadMessages(items => items.map(item => String(item.id) === String(messageId) ? { ...item, reactions: result.reactions || [] } : item));
+    } catch (error) { notify(error?.message || "We couldn't update that reaction."); }
+  }
+
+  async function updateChatTyping(typing) {
+    if (!activeConversationId) return;
+    fetch(API_BASE + "/api/conversations/" + encodeURIComponent(activeConversationId) + "/typing", {
+      method: "PUT", credentials: "include", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ typing })
+    }).catch(() => {});
+  }
+
+  async function refreshChatActivity(conversationId) {
+    if (!conversationId) return;
+    try {
+      const response = await fetch(API_BASE + "/api/conversations/" + encodeURIComponent(conversationId) + "/activity", { credentials: "include" });
+      const result = await response.json().catch(() => ({}));
+      if (response.ok) setChatActivity({ typing: Boolean(result.typing), seen_at: result.seen_at || null });
+    } catch {}
   }
 
   async function searchMessageUsers(value) {
@@ -1375,9 +1406,9 @@ function App() {
       </section>
       <section className="chat-panel">
         {current ? <>
-          <div className="chat-head"><Avatar initials={initialsFor(current.full_name)}/><div><strong>{current.full_name}</strong><span>@{current.username}</span></div><button className="icon-button" aria-label={showArchived?"Restore conversation":"Archive conversation"} onClick={() => toggleConversationArchive(current.id, !showArchived)}><Archive size={18}/></button></div>
-          <div className="chat-history"><div className="chat-date">MESSAGES</div>{threadMessages.length ? threadMessages.map(m => <div className={"chat-message "+(String(m.sender_id)===String(authUser?.id)?"mine":"")} key={m.id}><p>{m.content}</p><small>{formatTime(m.created_at)}</small></div>) : <p className="empty-state">This is the beginning of your conversation. Send a message to get started.</p>}</div>
-          {!showArchived && <div className="chat-compose"><div className="chat-emoji-wrap"><button className="icon-button" type="button" aria-label="Choose emoji" aria-expanded={emojiPickerOpen} onClick={() => setEmojiPickerOpen(value => !value)}>😊</button>{emojiPickerOpen&&<div className="chat-emoji-picker" role="group" aria-label="Choose an emoji">{["😀","😂","🤣","😊","😍","🥰","😘","😎","😭","🥹","😅","😉","🙌","👏","❤️","💜","🔥","✨","🎉","👍","🙏","🤔","😮","😢","💯","🥳","🤗","💪"].map(emoji=><button type="button" key={emoji} onClick={()=>{setMessageDraft(value=>value+emoji);setEmojiPickerOpen(false);}}>{emoji}</button>)}</div>}</div><input value={messageDraft} onChange={e=>setMessageDraft(e.target.value)} onKeyDown={e=>e.key==="Enter"&&sendMessage()} placeholder="Write a message…" maxLength={4000}/><button className="primary-button send-message" onClick={sendMessage} disabled={!messageDraft.trim()||messageBusy}><Send size={16}/></button></div>}
+          <div className="chat-head"><Avatar initials={initialsFor(current.full_name)}/><div><strong>{current.full_name}</strong><span>@{current.username}</span>{chatActivity.typing&&<small className="chat-typing">Typing…</small>}</div><button className="icon-button" aria-label={showArchived?"Restore conversation":"Archive conversation"} onClick={() => toggleConversationArchive(current.id, !showArchived)}><Archive size={18}/></button></div>
+          <div className="chat-history"><div className="chat-date">MESSAGES</div>{threadMessages.length ? threadMessages.map(m => <div className={"chat-message "+(String(m.sender_id)===String(authUser?.id)?"mine":"")} key={m.id}><p>{m.content}</p><div className="message-reactions">{(m.reactions || []).map(r => <span key={r.reaction}>{r.reaction} {r.count}</span>)}<select aria-label="React to message" value="" onChange={e=>{if(e.target.value)updateMessageReaction(m.id,e.target.value);}}><option value="">＋</option>{["👍","❤️","😂","😮","😢","🔥"].map(r=><option key={r} value={r}>{r}</option>)}</select></div><small>{formatTime(m.created_at)}{String(m.sender_id)===String(authUser?.id)&&chatActivity.seen_at?" · Seen":""}</small></div>) : <p className="empty-state">This is the beginning of your conversation. Send a message to get started.</p>}</div>
+          {!showArchived && <div className="chat-compose"><div className="chat-emoji-wrap"><button className="icon-button" type="button" aria-label="Choose emoji" aria-expanded={emojiPickerOpen} onClick={() => setEmojiPickerOpen(value => !value)}>😊</button>{emojiPickerOpen&&<div className="chat-emoji-picker" role="group" aria-label="Choose an emoji">{["😀","😂","🤣","😊","😍","🥰","😘","😎","😭","🥹","😅","😉","🙌","👏","❤️","💜","🔥","✨","🎉","👍","🙏","🤔","😮","😢","💯","🥳","🤗","💪"].map(emoji=><button type="button" key={emoji} onClick={()=>{setMessageDraft(value=>value+emoji);setEmojiPickerOpen(false);}}>{emoji}</button>)}</div>}</div><input value={messageDraft} onChange={e=>{setMessageDraft(e.target.value);updateChatTyping(Boolean(e.target.value));}} onBlur={()=>updateChatTyping(false)} onKeyDown={e=>e.key==="Enter"&&sendMessage()} placeholder="Write a message…" maxLength={4000}/><button className="primary-button send-message" onClick={sendMessage} disabled={!messageDraft.trim()||messageBusy}><Send size={16}/></button></div>}
           <p className="preview-note chat-note">Messages are saved to your Gist Up account. Both people must have registered accounts.</p>
         </> : <div className="empty-panel chat-empty"><div className="placeholder-icon"><MessageCircle size={27}/></div><h2>{showArchived?"Your archived chats":"Your conversations"}</h2><p>Select a chat, or use the pencil button to start a conversation with a registered Gist Up user.</p><button className="primary-button" onClick={() => go("Explore")}>Find people <Users size={15}/></button></div>}
       </section>
