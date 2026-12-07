@@ -1237,6 +1237,7 @@ function App() {
       const result = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(result.error || "We couldn't send that message.");
       setMessageDraft("");
+      updateChatTyping(false);
       await Promise.all([loadThread(activeConversationId), loadConversations()]);
     } catch (error) {
       notify(error?.message || "We couldn't send that message.");
@@ -1273,6 +1274,16 @@ function App() {
       if (response.ok) setChatActivity({ typing: Boolean(result.typing), seen_at: result.seen_at || null });
     } catch {}
   }
+
+  useEffect(() => {
+    if (active !== "Messages" || !activeConversationId) {
+      setChatActivity({ typing: false, seen_at: null });
+      return;
+    }
+    refreshChatActivity(activeConversationId);
+    const timer = window.setInterval(() => refreshChatActivity(activeConversationId), 3000);
+    return () => window.clearInterval(timer);
+  }, [active, activeConversationId]);
 
   async function searchMessageUsers(value) {
     if (value.trim().length < 2) { setMessageUserResults([]); return; }
@@ -1390,12 +1401,6 @@ function App() {
     return <div className="screen-stack"><section className="feature-panel"><div><span className="welcome-pill"><Users size={13}/> FIND YOUR PEOPLE</span><h2>Belong to something good.</h2><p>Discover real communities created by Gist Up members, or start one around something you care about.</p></div><Users size={54}/></section><div className="section-title"><h2>Communities to explore</h2><button className="outline-button compact" onClick={()=>setCommunityFormOpen(value=>!value)}><Plus size={15}/>{communityFormOpen?"Cancel":"Create community"}</button></div>{communityFormOpen&&<section className="content-panel"><h3>Create a community</h3><label className="auth-label">Community name<input value={communityName} onChange={e=>setCommunityName(e.target.value)} maxLength={70} placeholder="e.g. Lagos Creatives"/></label><label className="auth-label">Description<textarea value={communityDescription} onChange={e=>setCommunityDescription(e.target.value)} maxLength={300} placeholder="What will members share or discuss?"/></label><button className="primary-button" disabled={communityBusy||communityName.trim().length<3||communityDescription.trim().length<10} onClick={createCommunity}>{communityBusy?"Creating…":"Create community"} <ArrowRight size={16}/></button></section>}<div className="community-grid">{communities.map((community,index)=>{const joined=communityJoined.includes(String(community.id));const tone=tones[index%tones.length];const initials=String(community.name||"C").split(/\s+/).map(part=>part[0]).join("").slice(0,2).toUpperCase();return <article className="community-card" key={community.id}><div className={"community-art "+tone}><Avatar initials={initials} tone={tone} size="large"/></div><div className="community-card-body"><h3>{community.name}</h3><p>{community.description}</p><span><Users size={14}/> {Number(community.member_count||0).toLocaleString()} {Number(community.member_count)===1?"member":"members"}</span><button className={joined?"outline-button":"primary-button"} onClick={()=>toggleCommunityMembership(community)}>{joined?<><Check size={15}/> Joined</>:<>Join community <ArrowRight size={15}/></>}</button></div></article>})}{!communities.length&&<div className="empty-panel"><div className="placeholder-icon"><Users size={27}/></div><h2>No communities yet</h2><p>Be the first to create a community and invite people to join.</p><button className="primary-button" onClick={()=>setCommunityFormOpen(true)}>Create a community <Plus size={16}/></button></div>}</div></div>;
   }
   function MessagesPage() {
-    useEffect(() => {
-      if (!activeConversationId) { setChatActivity({ typing: false, seen_at: null }); return; }
-      refreshChatActivity(activeConversationId);
-      const timer = window.setInterval(() => refreshChatActivity(activeConversationId), 3000);
-      return () => window.clearInterval(timer);
-    }, [activeConversationId]);
     const current = conversations.find(c => String(c.id) === String(activeConversationId));
     const visibleConversations = conversations.filter(c => {
       const text = [c.full_name, c.username, c.last_message || ""].join(" ").toLowerCase();
@@ -1413,7 +1418,7 @@ function App() {
       <section className="chat-panel">
         {current ? <>
           <div className="chat-head"><Avatar initials={initialsFor(current.full_name)}/><div><strong>{current.full_name}</strong><span>@{current.username}</span>{chatActivity.typing&&<small className="chat-typing">Typing…</small>}</div><button className="icon-button" aria-label={showArchived?"Restore conversation":"Archive conversation"} onClick={() => toggleConversationArchive(current.id, !showArchived)}><Archive size={18}/></button></div>
-          <div className="chat-history"><div className="chat-date">MESSAGES</div>{threadMessages.length ? threadMessages.map(m => <div className={"chat-message "+(String(m.sender_id)===String(authUser?.id)?"mine":"")} key={m.id}><p>{m.content}</p><div className="message-reactions">{(m.reactions || []).map(r => <span key={r.reaction}>{r.reaction} {r.count}</span>)}<select aria-label="React to message" value="" onChange={e=>{if(e.target.value)updateMessageReaction(m.id,e.target.value);}}><option value="">＋</option>{["👍","❤️","😂","😮","😢","🔥"].map(r=><option key={r} value={r}>{r}</option>)}</select></div><small>{formatTime(m.created_at)}{String(m.sender_id)===String(authUser?.id)&&chatActivity.seen_at?" · Seen":""}</small></div>) : <p className="empty-state">This is the beginning of your conversation. Send a message to get started.</p>}</div>
+          <div className="chat-history"><div className="chat-date">MESSAGES</div>{threadMessages.length ? threadMessages.map(m => <div className={"chat-message "+(String(m.sender_id)===String(authUser?.id)?"mine":"")} key={m.id}><p>{m.content}</p><div className="message-reactions">{(m.reactions || []).map(r => <span key={r.reaction}>{r.reaction} {r.count}</span>)}<select aria-label="React to message" value="" onChange={e=>{if(e.target.value)updateMessageReaction(m.id,e.target.value);}}><option value="">＋</option>{["👍","❤️","😂","😮","😢","🔥"].map(r=><option key={r} value={r}>{r}</option>)}</select></div><small>{formatTime(m.created_at)}{String(m.sender_id)===String(authUser?.id)&&chatActivity.seen_at&&new Date(m.created_at)<=new Date(chatActivity.seen_at)?" · Seen":""}</small></div>) : <p className="empty-state">This is the beginning of your conversation. Send a message to get started.</p>}</div>
           {!showArchived && <div className="chat-compose"><div className="chat-emoji-wrap"><button className="icon-button" type="button" aria-label="Choose emoji" aria-expanded={emojiPickerOpen} onClick={() => setEmojiPickerOpen(value => !value)}>😊</button>{emojiPickerOpen&&<div className="chat-emoji-picker" role="group" aria-label="Choose an emoji">{["😀","😂","🤣","😊","😍","🥰","😘","😎","😭","🥹","😅","😉","🙌","👏","❤️","💜","🔥","✨","🎉","👍","🙏","🤔","😮","😢","💯","🥳","🤗","💪"].map(emoji=><button type="button" key={emoji} onClick={()=>{setMessageDraft(value=>value+emoji);setEmojiPickerOpen(false);}}>{emoji}</button>)}</div>}</div><input value={messageDraft} onChange={e=>{setMessageDraft(e.target.value);updateChatTyping(Boolean(e.target.value));}} onBlur={()=>updateChatTyping(false)} onKeyDown={e=>e.key==="Enter"&&sendMessage()} placeholder="Write a message…" maxLength={4000}/><button className="primary-button send-message" onClick={sendMessage} disabled={!messageDraft.trim()||messageBusy}><Send size={16}/></button></div>}
           <p className="preview-note chat-note">Messages are saved to your Gist Up account. Both people must have registered accounts.</p>
         </> : <div className="empty-panel chat-empty"><div className="placeholder-icon"><MessageCircle size={27}/></div><h2>{showArchived?"Your archived chats":"Your conversations"}</h2><p>Select a chat, or use the pencil button to start a conversation with a registered Gist Up user.</p><button className="primary-button" onClick={() => go("Explore")}>Find people <Users size={15}/></button></div>}
